@@ -1,0 +1,75 @@
+{
+  "name": "animatorbench",
+  "productName": "AnimatorBench",
+  "version": "0.1.0",
+  "description": "Animator editor for minecraft.",
+  "main": "bootstrap.js",
+  "author": "AnimatorBench",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "vendor": "node scripts/vendor.js",
+    "prestart": "npm run vendor",
+    "start": "electron .",
+    "prepack": "npm run vendor && node scripts/buildinfo.js",
+    "pack": "electron-builder --dir",
+    "predist": "npm run vendor && node scripts/buildinfo.js",
+    "dist": "electron-builder --win portable nsis"
+  },
+  "build": {
+    "appId": "com.animatorbench.app",
+    "productName": "AnimatorBench",
+    "files": [
+      "bootstrap.js",
+      "updater.js",
+      "build-info.json",
+      "main.js",
+      "preload.js",
+      "index.html",
+      "css/**/*",
+      "js/**/*",
+      "lib/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "bbmodel",
+        "name": "Blockbench Model",
+        "role": "Editor"
+      }
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        "portable",
+        "nsis"
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "portable": {
+      "artifactName": "AnimatorBench-${version}-portable.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "AnimatorBench-${version}-setup.exe",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "three": "^0.187.0",
+    "vue": "^2.7.16"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NascimentoFXY/AnimatorBench.git"
+  },
+  "animatorbench": {
+    "bootstrap": 1
+  }
+}

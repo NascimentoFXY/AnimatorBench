@@ -1,0 +1,1120 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+	<meta charset="utf-8">
+	<title>AnimatorBench</title>
+	<link rel="icon" href="assets/icon-app.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="css/style.css">
+	<script type="importmap">
+	{
+		"imports": {
+			"three": "./lib/three/three.module.js",
+			"three/addons/": "./lib/three/addons/",
+			"vue": "./lib/vue/vue.esm.browser.js"
+		}
+	}
+	</script>
+	<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<div id="app" v-cloak :class="{ dragging }" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
+	<!-- Barra de título com menus (estilo Blockbench) -->
+	<header class="titlebar">
+		<div class="brand"><img class="logo" src="assets/icon-app.svg" alt="" draggable="false">AnimatorBench</div>
+		<nav class="menubar">
+			<div v-for="menu in menus" :key="menu.id" class="menu" :class="{ open: openMenu === menu.id }">
+				<button class="menu-button" @mousedown.prevent="toggleMenu(menu.id)" @mouseenter="hoverMenu(menu.id)">{{ menu.label }}</button>
+				<div class="menu-dropdown" v-if="openMenu === menu.id">
+					<template v-for="(entry, i) in menu.items">
+						<div v-if="entry.separator" class="menu-separator" :key="'s' + i"></div>
+						<button v-else :key="entry.action + i" class="menu-item" :disabled="!entry.enabled" @click="runAction(entry.action)">
+							<span>{{ entry.label }}</span><kbd v-if="keybinds[entry.action]">{{ combo(entry.action) }}</kbd>
+						</button>
+					</template>
+				</div>
+			</div>
+		</nav>
+		<div class="title-center">{{ project ? project.name + ' — ' : '' }}AnimatorBench</div>
+		<div class="window-controls-space"></div>
+	</header>
+
+	<!-- Abas -->
+	<div class="tabbar">
+		<div v-for="(tab, i) in tabs" :key="tab.id" class="tab" :class="{ active: i === activeTab }" @mousedown="switchTab(i)" :title="tab.name">
+			<span class="tab-icon" :class="i === activeTab ? (project ? 'model' : 'home') : (tab.project ? 'model' : 'home')"></span>
+			<span class="tab-name">{{ i === activeTab ? (project ? project.name : 'Nova Aba') : tab.name }}</span>
+			<span class="tab-close" @mousedown.stop @click.stop="closeTab(i)" title="Fechar aba">×</span>
+		</div>
+		<button class="tab-new" @click="newTab" :title="'Nova aba (' + combo('new_tab') + ')'">+</button>
+	</div>
+
+	<!-- Barra de ferramentas -->
+	<header class="toolbar">
+		<button class="tool" @click="openDialog" :title="'Abrir modelo (' + combo('open_model') + ')'">Abrir</button>
+		<button class="tool" @click="frame" :disabled="!project" :title="'Enquadrar (' + combo('frame_model') + ')'">Enquadrar</button>
+		<button class="tool" :class="{ active: showGrid }" @click="toggleGrid" :title="'Grade (' + combo('toggle_grid') + ')'">Grade</button>
+		<div class="separator"></div>
+		<button class="tool" :class="{ active: tool === 'translate' }" @click="setTool('translate')" :disabled="!project" :title="'Mover bone (' + combo('tool_move') + ')'">✥ Mover <kbd>{{ combo('tool_move') }}</kbd></button>
+		<button class="tool" :class="{ active: tool === 'rotate' }" @click="setTool('rotate')" :disabled="!project" :title="'Girar bone (' + combo('tool_rotate') + ')'">⟳ Girar <kbd>{{ combo('tool_rotate') }}</kbd></button>
+		<div class="separator"></div>
+		<label class="snap" title="Snap de rotação (graus)">Snap rot.
+			<select v-model.number="rotationSnap">
+				<option :value="0">Livre</option>
+				<option :value="1">1°</option>
+				<option :value="2.5">2.5°</option>
+				<option :value="5">5°</option>
+				<option :value="11.25">11.25°</option>
+				<option :value="15">15°</option>
+				<option :value="22.5">22.5°</option>
+				<option :value="45">45°</option>
+				<option :value="90">90°</option>
+			</select>
+		</label>
+		<button class="tool space-toggle" @click="runAction('toggle_space')" :title="'Eixos do gizmo (' + combo('toggle_space') + ')'">{{ space === 'local' ? '⟲ Local' : '🌐 Global' }}</button>
+		<div class="mirror-tool" @mousedown.stop>
+			<button class="tool mirror-main" :class="{ active: autoMirror }" @click="runAction('toggle_mirror')"
+				:title="'Espelhar animando: keyframes de bones left* / right* são copiados espelhados para o outro lado' + (mirrorPhase() ? ' (defasagem ' + Math.round(mirrorPhase() * 360) + '°)' : '') + ' (' + combo('toggle_mirror') + ')'">
+				<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 3v18" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2"/><path d="M9 7l-6 5 6 5zM15 7l6 5-6 5z" fill="currentColor"/></svg>
+			</button>
+			<button class="tool mirror-arrow" :class="{ active: autoMirror, open: mirrorMenuOpen }" @click="toggleMirrorMenu($event)" title="Opções do espelhamento">▾</button>
+			<div class="mirror-pop" v-if="mirrorMenuOpen" :style="mirrorPopStyle">
+				<div class="pop-header"><span>Espelhar animando</span><button class="mini" @click="mirrorMenuOpen = false">×</button></div>
+				<label class="pop-row"><span>Ativado</span><input type="checkbox" :checked="autoMirror" @change="autoMirror = $event.target.checked"></label>
+				<div class="pop-row" title="Atraso do outro lado em relação a este, como fração do ciclo. 180° = pernas/braços alternados numa caminhada."><span>Defasagem</span>
+					<span class="seg-toggle">
+						<button class="tool small" :class="{ active: mirrorPhaseMode === 'off' }" @click="mirrorPhaseMode = 'off'">Off</button>
+						<button class="tool small" :class="{ active: mirrorPhaseMode === 'half' }" @click="mirrorPhaseMode = 'half'">180°</button>
+						<button class="tool small" :class="{ active: mirrorPhaseMode === 'custom' }" @click="mirrorPhaseMode = 'custom'">Personalizada</button>
+					</span>
+				</div>
+				<label class="pop-row" v-if="mirrorPhaseMode === 'custom'"><span>Atraso (%)</span><input type="number" class="num" min="0" max="99" step="1" v-model.number="mirrorPhaseCustom"></label>
+				<div class="pop-sep"></div>
+				<div class="pop-row column">
+					<button class="tool small" :disabled="!selection.length || !animation" @click="mirrorWithOffset(); mirrorMenuOpen = false" :title="'Copia toda a animação dos bones selecionados para o outro lado, espelhada e com a defasagem acima (' + combo('mirror_offset') + ')'">⇋ Copiar animação dos selecionados para o outro lado</button>
+				</div>
+			</div>
+		</div>
+		<label class="snap" title="Snap de posição (pixels)">Snap pos.
+			<select v-model.number="positionSnap">
+				<option :value="0">Livre</option>
+				<option :value="0.0625">1/16</option>
+				<option :value="0.125">1/8</option>
+				<option :value="0.25">0.25</option>
+				<option :value="0.5">0.5</option>
+				<option :value="1">1</option>
+				<option :value="2">2</option>
+			</select>
+		</label>
+		<div class="separator"></div>
+		<button class="tool icon" @click="undo" :disabled="!canUndo" :title="'Desfazer (' + combo('undo') + ')'">↶</button>
+		<button class="tool icon" @click="redo" :disabled="!canRedo" :title="'Refazer (' + combo('redo') + ')'">↷</button>
+		<div class="spacer"></div>
+		<span class="badge" v-if="project">{{ formatLabel }}</span>
+	</header>
+
+	<main class="workspace">
+		<aside class="panel left" :style="{ width: panelSizes.left + 'px' }">
+			<section class="panel-section grow">
+				<h3>Outliner</h3>
+				<div class="scroll">
+					<ul class="outliner" v-if="project && project.outliner.length">
+						<outliner-node v-for="node in project.outliner" :key="node.uuid" :node="node" :depth="0"
+							:selected="selected" :selection="selection" @select="selectNode" @toggle-visibility="toggleVisibility"></outliner-node>
+					</ul>
+					<p class="empty" v-else>Nenhum modelo carregado.</p>
+				</div>
+			</section>
+			<div class="splitter h" @mousedown="startPanelResize('textures', $event)" @dblclick="resetPanelSize('textures')" title="Arraste para redimensionar (duplo clique: tamanho padrão)"></div>
+			<section class="panel-section textures" :style="{ height: panelSizes.textures + 'px' }">
+				<h3>Texturas</h3>
+				<div class="scroll">
+					<div v-if="project && project.textures.length" class="texture-list">
+						<div class="texture" v-for="(tex, i) in project.textures" :key="tex.uuid" :title="tex.name">
+							<img v-if="tex.dataUrl" :src="tex.dataUrl">
+							<div v-else class="missing-texture">?</div>
+							<div class="texture-info">
+								<span class="node-name">{{ tex.name }}</span>
+								<small v-if="tex.missing" class="warn">não encontrada</small>
+								<small v-else-if="tex.pixelWidth">{{ tex.pixelWidth }}×{{ tex.pixelHeight }}px</small>
+							</div>
+						</div>
+					</div>
+					<p class="empty" v-else>Sem texturas.</p>
+				</div>
+			</section>
+		</aside>
+		<div class="splitter v" @mousedown="startPanelResize('left', $event)" @dblclick="resetPanelSize('left')" title="Arraste para redimensionar (duplo clique: tamanho padrão)"></div>
+
+		<section class="center">
+			<div class="viewport-wrap">
+				<div class="viewport" ref="viewport"></div>
+				<div class="reference-layer" v-if="reference && reference.visible" :style="{ opacity: reference.opacity, transform: 'translate(' + reference.x + '%, ' + reference.y + '%) scale(' + reference.scale + ')' }">
+					<img v-if="reference.type === 'image'" :src="reference.url">
+					<video v-else ref="referenceVideo" :src="reference.url" muted playsinline preload="auto" @loadeddata="syncReferenceVideo"></video>
+				</div>
+				<transition name="notice-fade"><div class="notice" v-if="notice" :key="noticeId">{{ notice }}</div></transition>
+				<div class="view-badges" v-if="project"><span v-if="ortho" class="badge" @click="toggleOrtho" title="Numpad5 alterna">Ortográfica</span><span v-if="showMotionPath" class="badge path" @click="toggleMotionPath">Caminho de movimento</span></div>
+			</div>
+			<div class="grab-hint transition-hint" v-if="transition"><b>Transição: {{ transition.a.name }} → {{ transition.b.name }} (blend {{ transition.blend }}s)</b><span>{{ transitionInfo }} · Esc ou Espaço para parar</span></div>
+			<div class="disk-banners" v-if="fileChanged || recoveryOffer">
+			<div class="disk-banner" v-if="fileChanged">
+				<span><b>{{ fileChanged.name }}</b> foi alterado fora do AnimatorBench.<template v-if="fileChanged.dirty"> As alterações não salvas daqui se perdem em "Recarregar tudo".</template></span>
+				<button class="tool small primary" @click="reloadChanged('model')" title="Recarrega a geometria/bones e mantém as animações, modificadores e hitboxes desta aba">Só o modelo</button>
+				<button class="tool small" @click="reloadChanged('all')" title="Abre o arquivo de novo como está no disco">Recarregar tudo</button>
+				<button class="mini" @click="fileChanged = null" title="Ignorar">×</button>
+			</div>
+			<div class="disk-banner recovery" v-if="recoveryOffer">
+				<span>O AnimatorBench fechou sem salvar ({{ new Date(recoveryOffer.time).toLocaleString() }}). Recuperar as alterações de <b>{{ recoveryOffer.tabs.map(t => t.name).join(', ') }}</b>?</span>
+				<button class="tool small primary" @click="acceptRecovery">Recuperar</button>
+				<button class="tool small" @click="discardRecovery">Descartar</button>
+			</div>
+			</div>
+			<div class="grab-hint" v-if="breakdown"><b>Intermediária: {{ Math.round(breakdown.factor * 100) }}%</b><span>Mova o mouse (Shift: fino) · 0–9: 0%–90% · clique/Enter confirma · Esc/botão direito cancela</span></div>
+			<div class="grab-hint" v-if="grabbing && grabInfo"><b>{{ grabLabel() }}</b><span>X/Y/Z: eixo (de novo: local/global, 3ª: solta) · Shift+X/Y/Z: plano · digite um valor · Enter/clique confirma · Esc/botão direito cancela</span></div>
+
+			<div class="overlay start" v-if="!project && !loading">
+				<div class="start-card" v-if="!recentFiles.length">
+					<img class="logo-full" src="assets/logo.svg" alt="AnimatorBench" draggable="false">
+					<p>Editor de animações para modelos low-poly.</p>
+					<button class="primary" @click="openDialog">Abrir modelo…</button>
+					<p class="hint">ou arraste um <b>.abmodel</b>, <b>.bbmodel</b> (genérico ou Bedrock), <b>.geo.json</b> ou modelo Java <b>.json</b> para a janela</p>
+					<label class="open-last"><input type="checkbox" v-model="openLastOnStart"> Abrir o último modelo ao iniciar</label>
+				</div>
+				<div class="home-card" v-else>
+					<img class="logo-full home-logo" src="assets/logo.svg" alt="AnimatorBench" draggable="false">
+					<div class="home-head">
+						<h2>Recentes</h2>
+						<button class="primary" @click="openDialog">Abrir modelo…</button>
+					</div>
+					<ul class="home-list">
+						<li v-for="entry in recentFiles" :key="entry.path" :title="entry.path" @click="openRecent(entry)">
+							<span class="node-icon icon-file"></span>
+							<span class="r-name">{{ entry.name }}</span>
+							<span class="r-dir">{{ folderOf(entry.path) }}</span>
+							<span class="r-date">{{ relativeDate(entry.time) }}</span>
+							<span class="r-remove" title="Remover da lista" @click.stop="removeRecent(entry)">×</span>
+						</li>
+					</ul>
+					<div class="home-foot">
+						<label><input type="checkbox" v-model="openLastOnStart"> Abrir o último modelo ao iniciar</label>
+						<span class="hint">ou arraste um <b>.abmodel</b>, <b>.bbmodel</b> (genérico ou Bedrock), <b>.geo.json</b> ou modelo Java <b>.json</b> para a janela</span>
+					</div>
+				</div>
+			</div>
+			<div class="overlay loading" v-if="loading"><div class="spinner"></div></div>
+			<div class="overlay drop" v-if="dragging"><div>Solte para abrir (modelo, animação .animation.json ou textura .png)</div></div>
+
+			<div class="toast error" v-if="error" @click="error = null">{{ error }}<span class="close">×</span></div>
+			<div class="toast warn" v-else-if="project && project.warnings.length">
+				<div v-for="w in project.warnings">⚠ {{ w }}</div>
+			</div>
+
+			<div class="splitter h" v-if="project" @mousedown="startPanelResize('timeline', $event)" @dblclick="resetPanelSize('timeline')" title="Arraste para redimensionar (duplo clique: tamanho padrão)"></div>
+			<footer class="timeline" v-if="project" :style="{ height: panelSizes.timeline + 'px' }" @contextmenu.prevent="openTimelineMenu($event)">
+				<div class="timeline-bar">
+					<div class="tlb-left">
+						<button class="tool icon" @click="timelineShowAll" :disabled="!animation" :title="'Mostrar na timeline todos os bones com keyframes' + (combo('timeline_show_all') ? ' (' + combo('timeline_show_all') + ')' : '')"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 5C6.5 5 2.7 9.1 1.5 12c1.2 2.9 5 7 10.5 7s9.3-4.1 10.5-7C21.3 9.1 17.5 5 12 5zm0 11.5A4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 0 1 0 9zm0-7A2.5 2.5 0 1 0 12 14.5 2.5 2.5 0 0 0 12 9.5z"/></svg></button>
+						<button class="tool icon" @click="timelineHideAll" :title="'Esconder todos os bones da timeline' + (combo('timeline_hide_all') ? ' (' + combo('timeline_hide_all') + ')' : '')"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 7.5a4.5 4.5 0 0 1 4.3 5.8l3.3 3.3c1.3-1.2 2.3-2.9 2.9-4.6C21.3 9.1 17.5 5 12 5c-1.4 0-2.7.3-3.9.7l2.2 2.2c.5-.2 1.1-.4 1.7-.4zM2.8 3.4 1.4 4.8l2.9 2.9C2.9 8.9 2 10.4 1.5 12c1.2 2.9 5 7 10.5 7 1.8 0 3.4-.4 4.8-1.1l3.4 3.4 1.4-1.4L2.8 3.4zM12 16.5A4.5 4.5 0 0 1 7.5 12c0-.7.2-1.3.4-1.9l1.6 1.6v.3a2.5 2.5 0 0 0 2.5 2.5h.3l1.6 1.6c-.6.2-1.2.4-1.9.4z"/></svg></button>
+						<div class="separator"></div>
+						<button class="tool icon kf-btn" @click="addKeyframes([tool === 'translate' ? 'position' : 'rotation'])" :disabled="!selectedBone" :title="'Adicionar keyframe (' + combo('add_keyframe') + ')'">◆</button>
+						<button class="tool icon flip-btn" @click="flipKeyframes('x')" :disabled="!animation" :title="'Virar X: espelha os keyframes selecionados no eixo X (' + (combo('flip_x') || 'sem atalho') + ')'"><svg viewBox="0 0 24 24" width="18" height="18"><path fill="#ff4f5e" d="M11 3 3 21h8z"/><path fill="none" stroke="#ff4f5e" stroke-width="1.6" stroke-linejoin="round" d="M13 3l8 18h-8z"/></svg></button>
+						<button class="tool icon flip-btn" @click="flipKeyframes('y')" :disabled="!animation" :title="'Virar Y: espelha os keyframes selecionados no eixo Y (' + (combo('flip_y') || 'sem atalho') + ')'"><svg viewBox="0 0 24 24" width="18" height="18"><path fill="#4fd65b" d="M11 3 3 21h8z"/><path fill="none" stroke="#4fd65b" stroke-width="1.6" stroke-linejoin="round" d="M13 3l8 18h-8z"/></svg></button>
+						<button class="tool icon flip-btn" @click="flipKeyframes('z')" :disabled="!animation" :title="'Virar Z: espelha os keyframes selecionados no eixo Z (' + (combo('flip_z') || 'sem atalho') + ')'"><svg viewBox="0 0 24 24" width="18" height="18"><path fill="#4a9dff" d="M11 3 3 21h8z"/><path fill="none" stroke="#4a9dff" stroke-width="1.6" stroke-linejoin="round" d="M13 3l8 18h-8z"/></svg></button>
+						<div class="separator"></div>
+						<button class="tool icon onion-btn" :class="{ active: onionEnabled }" @click="runAction('toggle_onion')" :disabled="!project"
+							:title="'Onion skin: contorno dos bones selecionados no momento do ponteiro branco (' + combo('toggle_onion') + ')'">◇</button>
+						<button class="tool icon" :class="{ active: timelineView === 'graph' }" @click="runAction('toggle_graph')" :title="'Editor de curvas (' + combo('toggle_graph') + '): F enquadra · roda: zoom no valor · Ctrl+roda: zoom no tempo · botão do meio/Alt: mover'"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M3 19c4 0 5-14 9-14s5 14 9 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+						<button class="tool icon" @click="runAction('add_marker')" :disabled="!animation" :title="'Adicionar marcador (' + combo('add_marker') + ') · ' + combo('prev_marker') + '/' + combo('next_marker') + ' navega'"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 3v18M6 4h11l-3 4 3 4H6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+						<button class="tool icon" :class="{ active: animation && animation.previewRange }" @click="animation && animation.previewRange ? runAction('clear_preview_range') : runAction('set_preview_range')" :disabled="!animation" :title="'Intervalo de preview: toca só o trecho dos keyframes selecionados (ou entre marcadores) (' + combo('set_preview_range') + ' · ' + combo('clear_preview_range') + ' limpa)'"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 5v14M20 5v14M8 12h8M8 12l3-3M8 12l3 3M16 12l-3-3M16 12l-3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+					</div>
+					<div class="tlb-center">
+						<button class="tool icon transport" @click="runAction('goto_start')" :disabled="!animation" :title="'Voltar ao começo (' + combo('goto_start') + ')'"><svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M6 5h2v14H6zM19 5v14L9 12z"/></svg></button>
+						<button class="tool icon transport play" @click="togglePlay" :disabled="!animation" :title="(playing ? 'Pausar' : 'Reproduzir') + ' (' + combo('play') + ')'">
+							<svg v-if="playing" viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+							<svg v-else viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M7 4v16l13-8z"/></svg>
+						</button>
+						<button class="tool icon transport" @click="runAction('goto_end')" :disabled="!animation" :title="'Avançar ao fim (' + combo('goto_end') + ')'"><svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M16 5h2v14h-2zM5 5v14l10-7z"/></svg></button>
+					</div>
+					<div class="tlb-right">
+						<label class="snap interp-select" :title="selectedKeyframes.length ? 'Interpolação dos ' + selectedKeyframes.length + ' keyframe(s) selecionado(s)' : 'Interpolação dos keyframes novos (selecione keyframes para mudar os deles)'">
+							<select :value="interpolationValue" @change="setInterpolation($event.target.value)">
+								<option value="" disabled v-if="interpolationValue === ''">Misturado</option>
+								<option value="linear">Linear</option>
+								<option value="catmullrom">Suave</option>
+								<option value="step">Degrau</option>
+								<option value="bezier">Bézier</option>
+							</select>
+						</label>
+						<label class="snap" title="Euler: interpolação igual ao Blockbench e ao Minecraft. Quaternion: rotação pelo caminho mais curto (use “Converter p/ Euler” para ficar igual no Minecraft).">
+							<select v-model="rotationMode">
+								<option value="euler">Euler</option>
+								<option value="quaternion">Quaternion</option>
+							</select>
+						</label>
+						<button class="tool small" v-if="rotationMode === 'quaternion'" @click="runAction('bake_rotations')" :disabled="!animation"
+							title="Insere keyframes intermediários para que a rotação fique igual no Blockbench e no Minecraft">⇄ Euler</button>
+						<span class="time">{{ formatTime(time) }} <small>· quadro {{ frameLabel(time) }}</small><template v-if="animation"> / {{ formatTime(animation.length) }}</template></span>
+						<label class="speed" title="Velocidade de reprodução">
+							<select v-model.number="speed">
+								<option :value="0.25">0.25×</option>
+								<option :value="0.5">0.5×</option>
+								<option :value="1">1×</option>
+								<option :value="2">2×</option>
+							</select>
+						</label>
+					</div>
+				</div>
+				<graph-panel v-if="timelineView === 'graph'" :animation="animation" :rows="timelineRows" :time="time" :selected-bones="selectedBones" :selected-keyframes="selectedKeyframes"
+					:markers="markers" :preview-range="animation && animation.previewRange" @seek="seek" @select-keyframe="selectKeyframe" @select-bone="selectBone"
+					@box-select="boxSelectKeyframes" @box-end="boxBase = null" @drag-start="onKeyframeDragStart" @drag-keyframes="onKeyframeDrag" @drag-end="onKeyframeDragEnd"
+					@changed="refreshPose" @edit-start="pushUndo" @edit-end="dropEmptyUndo(); refreshPose()"></graph-panel>
+				<timeline-panel v-else :animation="animation" :markers="markers" :preview-range="animation && animation.previewRange" :pinned="pinnedBones" @pin-bone="togglePin"
+					@marker-move="moveMarker" @marker-edit="renameMarker" :rows="timelineRows" :time="time" :selected-bone="selectedBone" :selected-bones="selectedBones"
+					:selected-keyframes="selectedKeyframes" @seek="seek" @select-keyframe="selectKeyframe" @select-bone="selectBone"
+					:onion-time="onionEnabled ? onionTime : null" @onion="setOnionTime"
+					@box-select="boxSelectKeyframes" @box-end="boxBase = null"
+					@drag-start="onKeyframeDragStart" @drag-keyframes="onKeyframeDrag" @scale-keyframes="onKeyframeScale" @drag-end="onKeyframeDragEnd"
+					@hide-bone="hideTimelineBone" @length-start="onLengthDragStart" @set-length="setAnimationLength"></timeline-panel>
+			</footer>
+		</section>
+
+		<div class="splitter v" @mousedown="startPanelResize('right', $event)" @dblclick="resetPanelSize('right')" title="Arraste para redimensionar (duplo clique: tamanho padrão)"></div>
+		<aside class="panel right" :style="{ width: panelSizes.right + 'px' }">
+			<div class="right-top">
+				<section class="panel-section">
+					<h3 class="with-actions">Animações
+						<span class="actions" v-if="project">
+							<button class="mini" @click="askNewAnimation()" title="Nova animação">+</button>
+							<button class="mini" @click="duplicateAnimation()" :disabled="!animation" title="Duplicar animação (Ctrl+D sem keyframes selecionados)">⧉</button>
+							<button class="mini" @click="deleteAnimation" :disabled="!animation" title="Excluir animação">−</button>
+						</span>
+					</h3>
+					<div class="scroll short">
+						<ul class="anim-list" v-if="project && project.animations.length">
+							<li v-for="(anim, i) in project.animations" :key="anim.uuid" :class="{ selected: activeAnimation === i }"
+								@click="selectAnimation(i)">
+								<span class="node-name"><span v-if="anim.additiveOf" class="layer-tag" title="Camada de ajuste: soma por cima da base">＋</span>{{ anim.name }}</span>
+								<small>{{ anim.length }}s · {{ anim.loop }}</small>
+								<button class="anim-play" :class="{ on: activeAnimation === i ? playing : isLayerPlaying(anim), active: activeAnimation === i }" @click.stop="toggleLayer(anim)"
+									:title="activeAnimation === i ? (playing ? 'Pausar' : 'Reproduzir') : (isLayerPlaying(anim) ? 'Parar de tocar junto' : 'Tocar junto com a animação ativa (as duas se somam)')">
+									<svg v-if="activeAnimation === i ? playing : isLayerPlaying(anim)" viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 8h2v8H9zM13 8h2v8h-2z" fill="currentColor"/></svg>
+									<svg v-else viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 8l6 4-6 4z" fill="currentColor"/></svg>
+								</button>
+							</li>
+						</ul>
+						<p class="empty" v-else>{{ project ? 'Este modelo não possui animações.' : '—' }}</p>
+						<p class="warn small" v-if="molangWarning">{{ molangWarning }} expressão(ões) Molang com erro (usando 0). Veja o keyframe destacado em vermelho.</p>
+					</div>
+				</section>
+				<section class="panel-section" v-if="animation">
+					<h3>Propriedades da animação</h3>
+					<div class="form">
+						<label>Nome<input type="text" :value="animation.name" @change="editAnimation('name', $event.target.value)"></label>
+						<label>Duração (s)<input type="number" min="0" step="0.05" :value="animation.length" @change="editAnimation('length', $event.target.value)"></label>
+						<label>Loop
+							<select :value="animation.loop" @change="editAnimation('loop', $event.target.value)">
+								<option value="once">Uma vez</option>
+								<option value="loop">Repetir</option>
+								<option value="hold">Manter no fim</option>
+							</select>
+						</label>
+						<label>Snapping (fps)<input type="number" min="1" step="1" :value="animation.snapping" @change="editAnimation('snapping', $event.target.value)"></label>
+					</div>
+					<div class="layer-box" v-if="additiveBase">
+						<span>Camada de ajuste sobre <b>{{ additiveBase.name }}</b> (toca por baixo; o gizmo grava só a diferença)</span>
+						<button class="tool small primary" @click="flattenLayer">Achatar na base</button>
+					</div>
+					<div class="tool-grid anim-tools" v-else>
+						<button class="tool small" @click="createAdditiveLayer" title="Nova animação que soma por cima desta, sem mexer nos keyframes dela">＋ Camada de ajuste</button>
+						<button class="tool small" @click="askTransition" :disabled="project.animations.length < 2" title="Ver a troca entre duas animações com blend">Prévia de transição…</button>
+						<button class="tool small" @click="saveAnimationToLibrary()" title="Guarda esta animação para usar em qualquer modelo">★ Salvar na biblioteca</button>
+					</div>
+				</section>
+				<section class="panel-section" v-if="keyframeInfo">
+					<h3 class="with-actions">Keyframe
+						<span class="actions"><button class="mini" @click="resetKeyframes" :title="'Resetar (0, 0, 0) (' + combo('reset_keyframes') + ')'">↺</button><button class="mini" @click="deleteKeyframes" :title="'Excluir keyframe (' + combo('delete_keyframes') + ')'">🗑</button></span>
+					</h3>
+					<div class="form">
+						<div class="kf-title"><span class="kf-dot" :class="chClass(keyframeInfo.kf.channel)"></span>{{ keyframeInfo.boneName }} · {{ channelLabels[keyframeInfo.kf.channel] }}</div>
+						<label>Tempo (s)<input type="number" min="0" step="0.0417" :value="+keyframeInfo.kf.time.toFixed(4)" @change="editKeyframeTime($event.target.value)"></label>
+						<label v-if="keyframeInfo.kf.channel.startsWith('param:')">Valor<input type="text" v-molang :class="molangClass(dataPointValue('x'))" :title="molangTitle(dataPointValue('x'))" :value="dataPointValue('x')" @change="editKeyframeValue('x', $event.target.value)"></label>
+						<div class="xyz" v-else>
+							<label class="x">X<input type="text" v-molang :class="molangClass(dataPointValue('x'))" :title="molangTitle(dataPointValue('x'))" :value="dataPointValue('x')" @change="editKeyframeValue('x', $event.target.value)"></label>
+							<label class="y">Y<input type="text" v-molang :class="molangClass(dataPointValue('y'))" :title="molangTitle(dataPointValue('y'))" :value="dataPointValue('y')" @change="editKeyframeValue('y', $event.target.value)"></label>
+							<label class="z">Z<input type="text" v-molang :class="molangClass(dataPointValue('z'))" :title="molangTitle(dataPointValue('z'))" :value="dataPointValue('z')" @change="editKeyframeValue('z', $event.target.value)"></label>
+						</div>
+						<div class="molang-tools" title="Molang: expressão avaliada a cada quadro (q.anim_time = tempo da animação em segundos; math.sin/cos usam graus). Vai para o .bbmodel como está, e o Minecraft avalia igual.">
+							<div class="molang-row"><span>Molang</span>
+								<select @change="molangExpr = $event.target.value; $event.target.value = ''">
+									<option value="" selected disabled>Modelos…</option>
+									<option v-for="p in molangPresets" :key="p.expr" :value="p.expr">{{ p.label }}</option>
+								</select>
+							</div>
+							<input type="text" v-molang class="molang-input" :class="{ error: molangExpr && molangErrorOf(molangExpr) }" v-model="molangExpr" placeholder="ex.: math.sin(q.anim_time * 360) * 10" spellcheck="false">
+							<small class="molang-msg" v-if="molangExpr && molangErrorOf(molangExpr)">{{ molangErrorOf(molangExpr) }}</small>
+							<div class="molang-row"><span>Aplicar em</span>
+								<button class="tool small" v-for="ax in molangAxes" :key="ax" :class="'ax-' + ax" :disabled="!molangExpr || !!molangErrorOf(molangExpr)" @click="applyMolang(ax)">{{ ax === 'x' && molangAxes.length === 1 ? 'Valor' : ax.toUpperCase() }}</button>
+							</div>
+						</div>
+						<label>Interpolação
+							<select :value="keyframeInfo.kf.interpolation" @change="editKeyframeInterpolation($event.target.value)">
+								<option value="linear">Linear</option>
+								<option value="catmullrom">Suave (Catmull-Rom)</option>
+								<option value="step">Degrau</option>
+								<option value="bezier">Bézier (alças no editor de curvas)</option>
+							</select>
+						</label>
+					</div>
+				</section>
+				<section class="panel-section" v-else-if="selectedKeyframes.length > 1">
+					<h3 class="with-actions">Keyframes
+						<span class="actions"><button class="mini" @click="resetKeyframes" :title="'Resetar (0, 0, 0) (' + combo('reset_keyframes') + ')'">↺</button><button class="mini" @click="deleteKeyframes" :title="'Excluir keyframes (' + combo('delete_keyframes') + ')'">🗑</button></span>
+					</h3>
+					<div class="form">
+						<div class="kf-title">{{ selectedKeyframeObjects.length }} keyframes selecionados</div>
+						<div class="molang-tools" title="Molang: expressão avaliada a cada quadro (q.anim_time = tempo da animação em segundos; math.sin/cos usam graus). Vai para o .bbmodel como está, e o Minecraft avalia igual.">
+							<div class="molang-row"><span>Molang</span>
+								<select @change="molangExpr = $event.target.value; $event.target.value = ''">
+									<option value="" selected disabled>Modelos…</option>
+									<option v-for="p in molangPresets" :key="p.expr" :value="p.expr">{{ p.label }}</option>
+								</select>
+							</div>
+							<input type="text" v-molang class="molang-input" :class="{ error: molangExpr && molangErrorOf(molangExpr) }" v-model="molangExpr" placeholder="ex.: math.sin(q.anim_time * 360) * 10" spellcheck="false">
+							<small class="molang-msg" v-if="molangExpr && molangErrorOf(molangExpr)">{{ molangErrorOf(molangExpr) }}</small>
+							<div class="molang-row"><span>Aplicar em</span>
+								<button class="tool small" v-for="ax in molangAxes" :key="ax" :class="'ax-' + ax" :disabled="!molangExpr || !!molangErrorOf(molangExpr)" @click="applyMolang(ax)">{{ ax === 'x' && molangAxes.length === 1 ? 'Valor' : ax.toUpperCase() }}</button>
+							</div>
+						</div>
+
+						<label>Interpolação
+							<select @change="editKeyframeInterpolation($event.target.value)">
+								<option value="" disabled selected>Alterar todos…</option>
+								<option value="linear">Linear</option>
+								<option value="catmullrom">Suave (Catmull-Rom)</option>
+								<option value="step">Degrau</option>
+								<option value="bezier">Bézier</option>
+							</select>
+						</label>
+					</div>
+				</section>
+			</div>
+			<div class="props-editor" v-if="project">
+				<nav class="props-tabs">
+					<button v-for="t in propsTabs" :key="t.key" :class="['props-tab', 'tab-' + t.key, { active: activePropsTab === t.key }]" @click="propsTab = t.key" :title="t.title">
+						<svg viewBox="0 0 24 24" width="18" height="18" v-html="t.icon"></svg>
+						<span class="props-tab-count" v-if="t.count">{{ t.count }}</span>
+					</button>
+				</nav>
+				<div class="props-body">
+				<section class="panel-section hitbox-section control-section" v-if="activePropsTab === 'control'">
+					<h3 class="with-actions" title="Forma de linha em volta do bone (como os controles do Blender): acompanha a pose e seleciona o bone ao clicar nela">Controle
+						<span class="actions">
+							<button class="mini" :class="{ active: showControls }" @click="runAction('toggle_controls')" :title="(showControls ? 'Esconder' : 'Mostrar') + ' controles no viewport' + (combo('toggle_controls') ? ' (' + combo('toggle_controls') + ')' : '')">{{ showControls ? '◉' : '○' }}</button>
+							<button class="mini" v-if="controlOf(selectedBone)" @click="removeControl(selectedBone)" title="Remover o controle deste bone">×</button>
+						</span>
+					</h3>
+					<template v-if="!controlOf(selectedBone)">
+						<div class="inline-row">
+							<button class="tool add-mod-wide" @click="addControl()">+ Adicionar controle{{ selectedBones.length > 1 ? ' (' + selectedBones.length + ' bones)' : '' }}</button>
+						</div>
+						<button class="tool link-btn" @click="addControlsAll()" title="Cria um círculo do tamanho de cada bone em todos os bones que ainda não têm controle">Criar em todos os bones</button>
+					</template>
+					<template v-else>
+						<div class="shape-grid">
+							<button v-for="s in controlShapes" :key="s.id" class="shape-btn" :class="{ active: controlOf(selectedBone).shape === s.id }" :title="s.label" @click="setControl('shape', s.id)">
+								<svg viewBox="0 0 24 24" width="22" height="22"><path :d="s.icon" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/></svg>
+							</button>
+						</div>
+						<div class="field" title="Raio da forma (px; 16 px = 1 bloco)"><span>Tamanho</span>
+							<input type="range" min="0.5" max="48" step="0.1" :value="controlOf(selectedBone).size" @change="setControl('size', $event.target.value)">
+							<input type="number" class="num" step="0.5" min="0.1" :value="controlOf(selectedBone).size" @change="setControl('size', $event.target.value)">
+							<button class="mini" @click="fitControl()" title="Ajustar ao tamanho do bone">⤢</button>
+						</div>
+						<div class="field"><span>Cor</span>
+							<span class="inline-row grow color-row">
+								<button v-for="c in controlColors" :key="c" class="swatch" :class="{ active: controlOf(selectedBone).color === c }" :style="{ background: c }" @click="setControl('color', c)" :title="c"></button>
+								<input type="color" :value="controlOf(selectedBone).color" @change="setControl('color', $event.target.value)" title="Outra cor">
+							</span>
+						</div>
+						<div class="field" title="Normal do plano da forma: Y = deitada (anel na cintura), X/Z = em pé"><span>Plano</span>
+							<span class="seg-toggle">
+								<button v-for="ax in ['x', 'y', 'z']" :key="ax" :class="{ active: (controlOf(selectedBone).axis || 'y') === ax }" @click="setControl('axis', ax)">{{ ax.toUpperCase() }}</button>
+							</span>
+						</div>
+						<div class="field" title="Gira a forma (graus, no espaço do bone)"><span>Girar</span>
+							<span class="inline-row grow xyz-row">
+								<input v-for="(ax, i) in ['x', 'y', 'z']" :key="ax" type="number" step="15" :class="'ax-' + ax" :value="controlOf(selectedBone).rotation[i]" @change="setControl('rotation', $event.target.value, i)">
+							</span>
+						</div>
+						<div class="field" title="Desloca a forma (px, no espaço do bone)"><span>Deslocar</span>
+							<span class="inline-row grow xyz-row">
+								<input v-for="(ax, i) in ['x', 'y', 'z']" :key="ax" type="number" step="0.5" :class="'ax-' + ax" :value="controlOf(selectedBone).offset[i]" @change="setControl('offset', $event.target.value, i)">
+							</span>
+						</div>
+						<div class="field" title="Estica a forma em cada eixo (multiplica o tamanho)"><span>Escala</span>
+							<span class="inline-row grow xyz-row">
+								<input v-for="(ax, i) in ['x', 'y', 'z']" :key="ax" type="number" step="0.1" min="0.05" :class="'ax-' + ax" :value="(controlOf(selectedBone).scale || [1, 1, 1])[i]" @change="setControl('scale', $event.target.value, i)">
+							</span>
+						</div>
+						<p class="hint" v-if="selectedBones.length > 1">As mudanças valem para todos os bones selecionados que têm controle.</p>
+						<button class="tool link-btn" v-if="selectedBones.some(b => !controlOf(b))" @click="addControl(selectedBones.filter(b => !controlOf(b)))">+ Adicionar nos outros selecionados</button>
+					</template>
+				</section>
+				<section class="panel-section hitbox-section" v-if="activePropsTab === 'hitbox' && hitboxOf(selectedBone)">
+					<h3 class="with-actions" title="Cápsula usada nas colisões do Corpo rígido (chão, outros bones, a própria cadeia)">Hitbox
+						<span class="actions">
+							<button class="mini" :class="{ active: showHitboxes }" @click="runAction('toggle_hitboxes')" :title="(showHitboxes ? 'Esconder' : 'Mostrar') + ' hitboxes no viewport' + (combo('toggle_hitboxes') ? ' (' + combo('toggle_hitboxes') + ')' : '')">{{ showHitboxes ? '◉' : '○' }}</button>
+							<button class="mini" @click="resetHitbox(selectedBone)" :disabled="!hitboxOf(selectedBone).custom" title="Voltar ao tamanho automático (calculado dos cubos do bone)">↺</button>
+						</span>
+					</h3>
+					<label class="check" title="Desmarcado: este bone não colide (nem como obstáculo, nem dentro de um corpo rígido usa o raio)"><input type="checkbox" :checked="hitboxOf(selectedBone).enabled" @change="setHitbox(selectedBone, 'enabled', $event.target.checked)"> Colide{{ hitboxOf(selectedBone).empty ? ' (bone sem cubos)' : '' }}</label>
+					<template v-if="hitboxOf(selectedBone).enabled">
+						<div class="field" title="Raio da cápsula (px; 16 px = 1 bloco)"><span>Raio</span>
+							<input type="range" min="0.1" max="16" step="0.1" :value="hitboxOf(selectedBone).radius" @change="setHitbox(selectedBone, 'radius', $event.target.value)">
+							<input type="number" class="num" step="0.1" min="0.1" :value="hitboxOf(selectedBone).radius" @change="setHitbox(selectedBone, 'radius', $event.target.value)">
+						</div>
+						<div class="field" title="Comprimento total da cápsula, de ponta a ponta (px)"><span>Comprimento</span>
+							<input type="range" min="0.2" max="64" step="0.1" :value="hitboxOf(selectedBone).length" @change="setHitbox(selectedBone, 'length', $event.target.value)">
+							<input type="number" class="num" step="0.1" min="0.2" :value="hitboxOf(selectedBone).length" @change="setHitbox(selectedBone, 'length', $event.target.value)">
+						</div>
+						<div class="field"><span>Eixo</span>
+							<select :value="hitboxOf(selectedBone).axis" @change="setHitbox(selectedBone, 'axis', $event.target.value)">
+								<option value="x">X</option><option value="y">Y</option><option value="z">Z</option>
+							</select>
+						</div>
+						<div class="field" title="Desloca o centro da cápsula (px, no espaço do bone)"><span>Deslocar</span>
+							<span class="inline-row grow xyz-row">
+								<input v-for="ax in ['x', 'y', 'z']" :key="ax" type="number" step="0.5" :class="'ax-' + ax" :value="hitboxOf(selectedBone).offset['xyz'.indexOf(ax)]" @change="setHitboxOffset(selectedBone, ax, $event.target.value)">
+							</span>
+						</div>
+					</template>
+				</section>
+				<p class="empty" v-if="activePropsTab === 'hitbox' && !hitboxOf(selectedBone)">Este elemento não tem hitbox.</p>
+				<template v-if="selectedBone">
+				<section class="panel-section mod-group" v-for="grp in modGroups" v-if="activePropsTab === grp.key" :key="grp.key" :class="'grp-' + grp.key">
+					<h3 :title="grp.tip">{{ grp.title }} <small class="mod-scope" v-if="animation">· desta animação</small></h3>
+					<div class="add-mod-bar" @mousedown.stop>
+						<button class="add-mod-wide" :class="{ open: addModifierOpen === grp.key }" @click="toggleModMenu($event, grp.key)" :disabled="!!selectedLocator" :title="grp.addTip">
+							<svg viewBox="0 0 24 24" width="14" height="14"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" fill="none"/></svg>{{ grp.addLabel }}
+						</button>
+						<div class="mod-menu" v-if="addModifierOpen === grp.key" :style="modMenuStyle" @mousedown.stop>
+							<div class="mod-menu-title">{{ grp.addLabel }}</div>
+							<div class="mod-menu-cols">
+								<div class="mod-menu-col" v-for="cat in grp.menu" :key="cat.title">
+									<div class="mod-menu-cat">{{ cat.title }}</div>
+									<button v-for="it in cat.items" :key="it.type" :class="'mm-' + it.type" @click="addModifier(it.type)" :title="it.hint">
+										<span class="mm-icon"><svg v-if="it.type === 'limitrot'" viewBox="0 0 24 24" width="18" height="18"><path d="M4 18A8 8 0 0 1 18 8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 18h3M18 8v3" stroke="currentColor" stroke-width="1.8"/><circle cx="4" cy="18" r="1.6" fill="currentColor"/></svg><svg v-if="it.type === 'ik'" viewBox="0 0 24 24" width="18" height="18"><circle cx="5" cy="5" r="2" fill="currentColor"/><path d="M5 5l6 8 7-3" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="11" cy="13" r="1.6" fill="currentColor"/><path d="M15 17l3-7 3 7z" fill="currentColor"/></svg><svg v-if="it.type === 'lookat'" viewBox="0 0 24 24" width="18" height="18"><circle cx="6" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 12h8" stroke="currentColor" stroke-width="1.8" stroke-dasharray="2 2"/><circle cx="19" cy="12" r="2.2" fill="currentColor"/></svg><svg v-if="it.type === 'physics'" viewBox="0 0 24 24" width="18" height="18"><path d="M4 5c5 0 3 6 8 6s3 7 8 7" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="4" cy="5" r="1.8" fill="currentColor"/><circle cx="20" cy="18" r="1.8" fill="currentColor"/></svg><svg v-if="it.type === 'rigidbody'" viewBox="0 0 24 24" width="18" height="18"><rect x="6" y="3" width="8" height="8" rx="1" transform="rotate(20 10 7)" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 20h18" stroke="currentColor" stroke-width="1.8"/><path d="M10 13v3" stroke="currentColor" stroke-width="1.5" stroke-dasharray="1.5 1.5"/></svg><svg v-if="it.type === 'noise'" viewBox="0 0 24 24" width="18" height="18"><path d="M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>{{ it.label }}
+									</button>
+								</div>
+							</div>
+						</div>
+					</div>
+					<p class="empty" v-if="!groupMods(grp).length">{{ grp.empty }}</p>
+					<div class="modifier-card" v-for="mod in groupMods(grp)" :key="mod.uuid" :class="['type-' + mod.type, { off: !mod.enabled, collapsed: collapsedMods[mod.uuid], focused: focusedMod === mod.uuid }]" @mousedown="focusedMod = mod.uuid">
+						<div class="modifier-head">
+							<button class="mod-collapse" @click="toggleModCollapse(mod)" :title="collapsedMods[mod.uuid] ? 'Expandir' : 'Recolher'"><svg viewBox="0 0 24 24" width="12" height="12"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>
+							<input type="checkbox" :checked="mod.enabled" @change="setModifierField(mod, 'enabled', $event.target.checked)" title="Ativar / desativar">
+							<span class="modifier-badge">{{ modifierTypes[mod.type].short }}</span>
+							<input class="modifier-name" :value="mod.name" @change="setModifierField(mod, 'name', $event.target.value)">
+							<select class="mod-copy" :title="'Copiar este modificador para outro bone (' + combo('copy') + ', depois ' + combo('paste') + ' com o bone selecionado) ou para outra animação'" @change="$event.target.value === 'bone' ? copyModifier(mod) : copyModifierTo(mod, $event.target.value); $event.target.value = ''">
+								<option value="" disabled selected>⧉</option>
+								<option value="bone">Copiar para outro bone ({{ combo('copy') }})</option>
+								<template v-if="project.animations.length > 1">
+									<option value="all">Todas as outras animações</option>
+									<option v-for="(a, i) in project.animations" v-if="i !== activeAnimation" :key="a.uuid" :value="i">{{ a.name }}</option>
+								</template>
+							</select>
+							<button class="tool icon small" @click="removeModifier(mod)" title="Remover modificador">×</button>
+						</div>
+						<template v-if="mod.type === 'limitrot'">
+							<p class="hint">Graus em relação ao repouso. Local: como nos campos X/Y/Z do keyframe (relativo ao parente). Global: a rotação do bone no modelo, não importa como os parentes giraram. Marque um eixo para limitá-lo; os keyframes podem passar do limite, o resultado fica preso. Espaço, mín./máx. e influência são animáveis (losango).</p>
+							<div class="field" title="Local: ângulos em relação ao parente (os dos keyframes). Global: ângulos da rotação do bone no modelo (ex.: manter a cabeça nivelada mesmo com o corpo inclinado). Animável: entre um keyframe Local e um Global, o resultado é misturado aos poucos."><span>Espaço</span>
+								<span class="inline-row grow">
+									<span class="seg-toggle">
+										<button class="tool small" :class="{ active: paramValue(mod, 'globalSpace') < 0.5 }" @click="setModifierField(mod, 'globalSpace', 0)">Local</button>
+										<button class="tool small" :class="{ active: paramValue(mod, 'globalSpace') >= 0.5 }" @click="setModifierField(mod, 'globalSpace', 1)">Global</button>
+									</span>
+									<small class="hint" v-if="paramValue(mod, 'globalSpace') > 0.001 && paramValue(mod, 'globalSpace') < 0.999">{{ Math.round(paramValue(mod, 'globalSpace') * 100) }}% global</small>
+									<button class="param-key" :class="paramKeyState(mod, 'globalSpace')" @click="toggleParamKey(mod, 'globalSpace')" title="Keyframe do espaço no tempo atual (anima a troca Local/Global)"></button>
+								</span>
+							</div>
+							<label class="check limit-show" title="Leque colorido no viewport (com o bone selecionado): por onde o membro pode girar em cada eixo; linha branca = ângulo atual; tracejado vermelho = o que os keyframes pedem além do limite"><input type="checkbox" v-model="showLimitFans"> Mostrar os limites no viewport</label>
+							<div class="limit-axis" v-for="ax in ['X', 'Y', 'Z']" :key="ax" :class="{ on: mod['use' + ax] }">
+								<label class="check" :title="'Limitar o eixo ' + ax">
+									<input type="checkbox" :checked="mod['use' + ax]" @change="setLimitAxis(mod, ax, $event.target.checked)">
+									<b :class="'ax-' + ax.toLowerCase()">{{ ax }}</b>
+									<small>{{ paramValue(mod, 'globalSpace') >= 0.5 ? 'global agora' : 'pedido agora' }}: {{ limitAngle(mod, ax) }}°</small>
+								</label>
+								<div class="limit-range" v-if="mod['use' + ax]">
+									<span>mín.</span>
+									<input type="number" step="1" :value="Math.round(paramValue(mod, 'min' + ax) * 10) / 10" @change="setLimitValue(mod, 'min' + ax, $event.target.value)">
+									<button class="param-key" :class="paramKeyState(mod, 'min' + ax)" @click="toggleParamKey(mod, 'min' + ax)" title="Keyframe do mínimo no tempo atual"></button>
+									<span>máx.</span>
+									<input type="number" step="1" :value="Math.round(paramValue(mod, 'max' + ax) * 10) / 10" @change="setLimitValue(mod, 'max' + ax, $event.target.value)">
+									<button class="param-key" :class="paramKeyState(mod, 'max' + ax)" @click="toggleParamKey(mod, 'max' + ax)" title="Keyframe do máximo no tempo atual"></button>
+								</div>
+							</div>
+							<div class="field"><span>Influência</span>
+								<input type="range" min="0" max="1" step="0.01" :value="paramValue(mod, 'influence')"
+									@pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, 'influence', $event.target.value)" @change="commitDraft(mod, 'influence', $event.target.value)">
+								<small>{{ Math.round(paramValue(mod, 'influence') * 100) }}%</small>
+								<button class="param-key" :class="paramKeyState(mod, 'influence')" @click="toggleParamKey(mod, 'influence')" :title="paramKeyState(mod, 'influence') === 'key' ? 'Remover o keyframe deste tempo' : 'Inserir keyframe deste parâmetro no tempo atual (anima o parâmetro)'"></button>
+							</div>
+							<div class="modifier-actions">
+								<select class="bake-precision" v-model.number="bakeTolerance" title="Precisão do bake (graus)"><option :value="0.1">Bake: máxima</option><option :value="0.3">Bake: alta</option><option :value="0.5">Bake: média</option><option :value="1">Bake: leve</option><option :value="2">Bake: mínima</option></select>
+								<button class="tool small primary" @click="bakeModifiers(mod)" :disabled="!mod.enabled || !animation" title="Grava a rotação limitada em keyframes">Cozinhar (bake)</button>
+							</div>
+						</template>
+						<template v-if="mod.type === 'noise'">
+							<p class="hint">Rotação procedural somada por cima da animação. Onda: balanço regular; Ruído: movimento orgânico. Amplitudes, frequência e influência são animáveis (losango).</p>
+							<div class="field"><span>Tipo</span>
+								<span class="seg-toggle">
+									<button class="tool small" :class="{ active: mod.mode !== 'noise' }" @click="setModifierField(mod, 'mode', 'wave')">Onda</button>
+									<button class="tool small" :class="{ active: mod.mode === 'noise' }" @click="setModifierField(mod, 'mode', 'noise')">Ruído</button>
+								</span>
+							</div>
+							<div class="field" v-for="ax in ['X', 'Y', 'Z']" :key="'amp' + ax"><span>Amplitude <b :class="'ax-' + ax.toLowerCase()">{{ ax }}</b></span>
+								<input type="range" min="0" max="45" step="0.5" :value="paramValue(mod, 'amp' + ax)"
+									@pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, 'amp' + ax, $event.target.value)" @change="commitDraft(mod, 'amp' + ax, $event.target.value)">
+								<small>{{ Math.round(paramValue(mod, 'amp' + ax) * 10) / 10 }}°</small>
+								<button class="param-key" :class="paramKeyState(mod, 'amp' + ax)" @click="toggleParamKey(mod, 'amp' + ax)" title="Keyframe da amplitude no tempo atual"></button>
+							</div>
+							<div class="field"><span>Frequência</span>
+								<input type="range" min="0.1" max="6" step="0.05" :value="paramValue(mod, 'frequency')"
+									@pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, 'frequency', $event.target.value)" @change="commitDraft(mod, 'frequency', $event.target.value)">
+								<small>{{ Math.round(paramValue(mod, 'frequency') * 100) / 100 }} Hz</small>
+								<button class="param-key" :class="paramKeyState(mod, 'frequency')" @click="toggleParamKey(mod, 'frequency')" title="Keyframe da frequência no tempo atual"></button>
+							</div>
+							<div class="field"><span>Fase</span>
+								<input type="range" min="-180" max="180" step="5" :value="mod.phase" @pointerdown="pushUndo()" @change="setModifierField(mod, 'phase', Number($event.target.value))">
+								<small>{{ mod.phase }}°</small>
+							</div>
+							<div class="field" title="Quantos níveis de filhos também balançam (cauda, cabelo)"><span>Cadeia</span>
+								<input type="number" min="0" max="20" step="1" :value="mod.chain" @change="setModifierField(mod, 'chain', Math.max(0, Math.min(20, Math.round(Number($event.target.value) || 0))))">
+								<small>{{ mod.chain ? mod.chain + ' nível(is) de filhos' : 'só o bone' }}</small>
+							</div>
+							<template v-if="mod.chain > 0">
+								<div class="field" title="Atraso de cada nível: o movimento percorre a cadeia"><span>Atraso</span>
+									<input type="number" min="0" max="2" step="0.02" :value="mod.delay" @change="setModifierField(mod, 'delay', Math.max(0, Number($event.target.value) || 0))"><small>s por nível</small>
+								</div>
+								<div class="field" title="Amplitude de cada nível em relação ao anterior"><span>Queda</span>
+									<input type="range" min="0.3" max="1.5" step="0.05" :value="mod.falloff" @pointerdown="pushUndo()" @change="setModifierField(mod, 'falloff', Number($event.target.value))"><small>× {{ mod.falloff }}</small>
+								</div>
+							</template>
+							<label class="check"><input type="checkbox" :checked="mod.loop" @change="setModifierField(mod, 'loop', $event.target.checked)"> Fechar loop (ciclos inteiros na duração da animação)</label>
+							<div class="field" v-if="mod.mode === 'noise'"><span>Semente</span>
+								<input type="number" step="1" :value="mod.seed" @change="setModifierField(mod, 'seed', Math.round(Number($event.target.value) || 0))">
+								<button class="tool small" @click="setModifierField(mod, 'seed', Math.floor(Math.random() * 1000))" title="Outro padrão de ruído">🎲</button>
+							</div>
+							<div class="field"><span>Influência</span>
+								<input type="range" min="0" max="1" step="0.01" :value="paramValue(mod, 'influence')"
+									@pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, 'influence', $event.target.value)" @change="commitDraft(mod, 'influence', $event.target.value)">
+								<small>{{ Math.round(paramValue(mod, 'influence') * 100) }}%</small>
+								<button class="param-key" :class="paramKeyState(mod, 'influence')" @click="toggleParamKey(mod, 'influence')" title="Keyframe da influência no tempo atual"></button>
+							</div>
+							<div class="modifier-actions">
+								<select class="bake-precision" v-model.number="bakeTolerance" title="Precisão do bake (graus)"><option :value="0.1">Bake: máxima</option><option :value="0.3">Bake: alta</option><option :value="0.5">Bake: média</option><option :value="1">Bake: leve</option><option :value="2">Bake: mínima</option></select>
+								<button class="tool small primary" @click="bakeModifiers(mod)" :disabled="!mod.enabled || !animation" title="Grava o movimento em keyframes de rotação">Cozinhar (bake)</button>
+							</div>
+						</template>
+						<template v-if="mod.type === 'lookat'">
+							<div class="field"><span>Olha para</span>
+								<button class="link-button look" @click="select(mod.target)" title="Selecionar o ponto para mover/animar">● {{ mod.targetName }}</button>
+							</div>
+							<div class="field" title="Qual lado do bone (na pose de repouso) aponta para o ponto"><span>Eixo que aponta</span>
+								<select :value="mod.axis" @change="setModifierField(mod, 'axis', $event.target.value)">
+									<option v-for="(a, key) in lookAxes" :key="key" :value="key">{{ a.label }}</option>
+								</select>
+							</div>
+							<div class="field" title="Gira o bone em volta da direção do olhar (inclinar a cabeça, por exemplo)"><span>Ângulo</span>
+								<input type="range" min="-180" max="180" step="1" :value="paramValue(mod, 'angle')"
+									@pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, 'angle', $event.target.value)" @change="commitDraft(mod, 'angle', $event.target.value)">
+								<input class="angle-input" type="number" min="-180" max="180" step="1" :value="Math.round(paramValue(mod, 'angle'))"
+									@change="setModifierField(mod, 'angle', Math.max(-180, Math.min(180, Number($event.target.value) || 0)))">
+								<button class="param-key" :class="paramKeyState(mod, 'angle')" @click="toggleParamKey(mod, 'angle')" :title="paramKeyState(mod, 'angle') === 'key' ? 'Remover o keyframe deste tempo' : 'Inserir keyframe deste parâmetro no tempo atual (anima o parâmetro)'"></button>
+							</div>
+							<div class="field"><span>Influência</span>
+								<input type="range" min="0" max="1" step="0.01" :value="paramValue(mod, 'influence')"
+									@pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, 'influence', $event.target.value)" @change="commitDraft(mod, 'influence', $event.target.value)">
+								<small>{{ Math.round(paramValue(mod, 'influence') * 100) }}%</small>
+								<button class="param-key" :class="paramKeyState(mod, 'influence')" @click="toggleParamKey(mod, 'influence')" :title="paramKeyState(mod, 'influence') === 'key' ? 'Remover o keyframe deste tempo' : 'Inserir keyframe deste parâmetro no tempo atual (anima o parâmetro)'"></button>
+							</div>
+							<div class="modifier-actions">
+								<button class="tool small" @click="lookAtTargetAhead(mod)" title="Leva o ponto para a frente do bone, na direção do eixo (cria keyframe de posição)">Ponto à frente</button>
+								<select class="bake-precision" v-model.number="bakeTolerance" title="Precisão do bake (graus)"><option :value="0.1">Bake: máxima</option><option :value="0.3">Bake: alta</option><option :value="0.5">Bake: média</option><option :value="1">Bake: leve</option><option :value="2">Bake: mínima</option></select>
+								<button class="tool small primary" @click="bakeModifiers(mod)" :disabled="!mod.enabled || !animation" title="Grava o olhar em keyframes de rotação suaves">Cozinhar (bake)</button>
+							</div>
+						</template>
+						<template v-if="mod.type === 'ik'">
+							<div class="field"><span>Alvo</span>
+								<button class="link-button" @click="select(mod.target)" title="Selecionar o alvo para mover/animar">◆ {{ mod.targetName }}</button>
+							</div>
+							<label class="check" title="Para membros de 1 bone (modelos simples, como os do Minecraft): cria uma coxa invisível acima do bone (um bone pai virtual). O bone vira a canela: o pivô dele é o joelho, que dobra na direção do pole / 'Dobrar para'."><input type="checkbox" :checked="mod.virtualKnee" @change="setVirtualKnee(mod, $event.target.checked)"> Joelho virtual (coxa virtual acima do bone)</label>
+							<div class="field" v-if="mod.virtualKnee" title="Comprimento da coxa virtual (bone pai invisível acima deste bone). O joelho é o pivô do bone."><span>Coxa virtual</span>
+								<input type="range" min="0.5" max="32" step="0.1" :value="paramValue(mod, 'thighLength') || virtualThighLength(boneObj(mod.bone), mod)" @pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, 'thighLength', $event.target.value)" @change="commitDraft(mod, 'thighLength', $event.target.value)">
+								<b class="range-value">{{ (paramValue(mod, 'thighLength') || virtualThighLength(boneObj(mod.bone), mod)).toFixed(1) }}</b>
+								<button class="param-key" :class="paramKeyState(mod, 'thighLength')" @click="toggleParamKey(mod, 'thighLength')" title="Keyframe deste parâmetro no tempo atual"></button>
+							</div>
+							<div class="field" :title="'Ponto do bone final (px, no espaço dele, a partir do ' + (mod.virtualKnee ? 'ponta do membro' : 'pivô') + ') que vai até o alvo: define onde o IK passa a agir. Ex.: a sola do pé em vez do tornozelo. Animável. Linha rosa no viewport.'"><span>Offset</span>
+								<span class="inline-row grow xyz-row">
+									<input v-for="(ax, i) in ['x', 'y', 'z']" :key="ax" type="number" step="0.5" :class="'ax-' + ax" :value="Math.round(paramValue(mod, 'offset' + ax.toUpperCase()) * 100) / 100" @change="setIKOffset(mod, i, $event.target.value)">
+								</span>
+								<button class="param-key" :class="ikOffsetKeyState(mod)" @click="toggleIKOffsetKey(mod)" title="Keyframe do offset (X, Y e Z) no tempo atual"></button>
+							</div>
+							<div class="angle-presets">
+								<button class="tool small" @click="setIKOffsetVec(mod, [0, 0, 0])" :title="mod.virtualKnee ? 'Volta para a ponta do membro' : 'Volta para o pivô do bone final'">{{ mod.virtualKnee ? 'Ponta' : 'Pivô' }}</button>
+								<button class="tool small" v-if="!mod.virtualKnee" @click="ikOffsetToTip(mod)" title="Leva o ponto para a ponta do bone final (lado dos cubos oposto ao pivô)">Ponta do bone</button>
+							</div>
+							<div class="field" v-if="!mod.virtualKnee"><span>Afeta até</span>
+								<select :value="mod.chainRoot" @change="setModifierField(mod, 'chainRoot', $event.target.value)">
+									<option v-for="(a, i) in ancestorsOf(mod.bone)" :key="a.uuid" :value="a.uuid">{{ a.name }} ({{ i + 1 }})</option>
+								</select>
+							</div>
+							<p class="chain" v-if="!mod.virtualKnee">{{ chainLabel(mod) }}</p>
+							<div class="field" v-if="mod.poleTarget"><span>Pole</span>
+								<button class="link-button pole" @click="select(mod.poleTarget)" title="Selecionar o pole para mover/animar">● {{ mod.poleName }}</button>
+								<button class="tool icon small" @click="removePole(mod)" title="Remover o pole (volta à direção fixa)">×</button>
+							</div>
+							<div class="field" v-else><span>Dobrar para</span>
+								<select :value="mod.pole" @change="setModifierField(mod, 'pole', $event.target.value)">
+									<option v-for="(p, key) in poleDirections" :key="key" :value="key">{{ p.label }}</option>
+								</select>
+								<button class="tool small" @click="addPole(mod)" :disabled="!mod.enabled" title="Adiciona um pole animável: a dobra (joelho/cotovelo) aponta para ele. Existe só até o bake.">+ Pole</button>
+							</div>
+							<div class="field" title="Gira os bones da cadeia no próprio eixo para a frente do bone apontar para o pole. A direção da dobra não muda."><span>Ângulo do pole</span>
+								<input type="range" min="-180" max="180" step="1" :value="paramValue(mod, 'poleAngle')"
+									@pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, 'poleAngle', $event.target.value)" @change="commitDraft(mod, 'poleAngle', $event.target.value)">
+								<input class="angle-input" type="number" min="-180" max="180" step="1" :value="Math.round(paramValue(mod, 'poleAngle'))"
+									@change="setModifierField(mod, 'poleAngle', Math.max(-180, Math.min(180, Number($event.target.value) || 0)))">
+								<button class="param-key" :class="paramKeyState(mod, 'poleAngle')" @click="toggleParamKey(mod, 'poleAngle')" :title="paramKeyState(mod, 'poleAngle') === 'key' ? 'Remover o keyframe deste tempo' : 'Inserir keyframe deste parâmetro no tempo atual (anima o parâmetro)'"></button>
+							</div>
+							<div class="angle-presets">
+								<button v-for="a in [-90, 0, 90, 180]" :key="a" class="tool small" :class="{ active: Math.round(paramValue(mod, 'poleAngle')) === a }"
+									@click="setModifierField(mod, 'poleAngle', a)">{{ a }}°</button>
+							</div>
+							<div class="field ik-limits" title="O IK respeita os modificadores Limit Rotation dos bones da cadeia (local ou global, animáveis): prende cada eixo e reaproxima a ponta do alvo dentro dos limites."><span>Limites</span>
+								<span class="inline-row grow">
+									<small class="hint">{{ chainLimitList(mod).length ? chainLimitList(mod).map(x => boneNames[x.bone]).join(', ') : 'nenhum Limit Rotation na cadeia' }}</small>
+									<button class="tool small" @click="addChainLimits(mod)" title="Cria um Limit Rotation em cada bone da cadeia que ainda não tem">+ Limit Rotation</button>
+								</span>
+							</div>
+							<div class="field"><span>Influência</span>
+								<input type="range" min="0" max="1" step="0.05" :value="paramValue(mod, 'influence')" @change="setModifierField(mod, 'influence', Number($event.target.value))">
+								<small>{{ Math.round(paramValue(mod, 'influence') * 100) }}%</small>
+								<button class="param-key" :class="paramKeyState(mod, 'influence')" @click="toggleParamKey(mod, 'influence')" :title="paramKeyState(mod, 'influence') === 'key' ? 'Remover o keyframe deste tempo' : 'Inserir keyframe deste parâmetro no tempo atual (anima o parâmetro)'"></button>
+							</div>
+							<label class="check" v-if="!mod.poleTarget && !mod.virtualKnee" title="O joelho/cotovelo aponta para onde o bone final (ex.: o pé) está virado no eixo Y">
+								<input type="checkbox" :checked="mod.followEnd !== false" @change="setModifierField(mod, 'followEnd', $event.target.checked)"> Dobra segue o giro (Y) do bone final</label>
+							<label class="check" v-if="!mod.virtualKnee"><input type="checkbox" :checked="mod.lockEndRotation" @change="setModifierField(mod, 'lockEndRotation', $event.target.checked)"> Manter rotação do bone final</label>
+							<div class="modifier-actions">
+								<button class="tool small" @click="snapTargetToBone(mod)" title="Leva o alvo até o bone final no tempo atual (cria keyframe de posição)">Alvo no bone</button>
+								<button class="tool small" @click="mirrorIKTarget(mod, 'target', $event.shiftKey)" :disabled="!mirrorBoneOf(mod.bone)" :title="mirrorBoneOf(mod.bone) ? 'Espelha este alvo para o do IK de ' + boneNames[mirrorBoneOf(mod.bone)] + ': o tempo atual e todos os keyframes seguintes (' + combo('mirror_ik_target') + '). Shift+clique: a animação inteira.' : 'O bone não tem par left/right pelo nome'">⇋ Espelhar alvo</button>
+								<button class="tool small" v-if="mod.enabled" @click="ikToFK(mod)" :disabled="!animation" title="IK → FK: grava a pose do IK em keyframes de rotação da cadeia e desliga o IK (a pose não muda)">IK → FK</button>
+								<button class="tool small" v-else @click="fkToIK(mod)" :disabled="!animation" title="FK → IK: liga o IK com o alvo seguindo o pé em cada keyframe da cadeia (a pose não salta)">FK → IK</button>
+								<select class="bake-precision" v-model.number="bakeTolerance" title="Precisão do bake: quanto a curva cozinhada pode se afastar do resultado (graus). Os keyframes são curvas suaves (catmull-rom), então menos keyframes não deixam o movimento tremido. Vale também para salvar .bbmodel."><option :value="0.1">Bake: máxima</option><option :value="0.3">Bake: alta</option><option :value="0.5">Bake: média</option><option :value="1">Bake: leve</option><option :value="2">Bake: mínima</option></select>
+								<button class="tool small primary" @click="bakeModifiers(mod)" :disabled="!mod.enabled || !animation" title="Grava a pose em keyframes de rotação suaves (poucos keyframes, conforme a precisão), para o Blockbench e o Minecraft">Cozinhar (bake)</button>
+							</div>
+						</template>
+						<template v-if="mod.type === 'physics' || mod.type === 'rigidbody'">
+							<div class="field" title="Como o Chain Length do Blender: quantos níveis de bones a partir deste (1 = só ele, 2 = ele e os filhos, ...). 0 = todos os filhos, com ramificações."><span>Cadeia</span>
+								<span class="inline-row grow">
+									<input type="number" class="chain-length" min="0" step="1" :value="mod.chainLength" @change="setChainLength(mod, $event.target.value)">
+									<small class="hint">{{ Number(mod.chainLength) ? (Number(mod.chainLength) === 1 ? 'só este bone' : mod.chainLength + ' níveis') : 'todos os filhos' }}</small>
+								</span>
+							</div>
+							<div class="branches"><span class="chain">{{ physicsChainIds(mod).map(id => boneNames[id]).join(', ') }}</span></div>
+						</template>
+						<template v-if="mod.type === 'rigidbody'">
+							<div class="field" title="Preso: o primeiro bone fica preso ao parente (cauda, corrente, capa). Solto: o conjunto inteiro se solta e cai (objeto, ragdoll)."><span>Modo</span>
+								<span class="seg-toggle">
+									<button class="tool small" :class="{ active: !mod.free }" @click="setModifierField(mod, 'free', false)">Preso</button>
+									<button class="tool small" :class="{ active: mod.free }" @click="setModifierField(mod, 'free', true)">Solto</button>
+								</span>
+							</div>
+							<div class="field" title="Antes deste tempo o corpo segue a animação; a partir dele, cai (com a velocidade que tinha, como se fosse arremessado)"><span>Começa em (s)</span>
+								<input type="number" class="num" min="0" step="0.05" :value="mod.start" @change="setModifierField(mod, 'start', Math.max(0, Number($event.target.value) || 0))">
+								<button class="tool small" @click="setModifierField(mod, 'start', Math.round(time * 1000) / 1000)" title="Usar o tempo atual">⏱ agora</button>
+							</div>
+							<div class="field" v-for="p in [
+								{ key: 'gravity', label: 'Gravidade', min: 0, max: 3, step: 0.05, tip: '1 = gravidade normal (16 px = 1 bloco = 1 m)' },
+								{ key: 'stiffness', label: 'Seguir anim.', min: 0, max: 1, step: 0.01, tip: '0 = juntas soltas (ragdoll); valores maiores puxam a forma para a da animação, como músculos' },
+								{ key: 'influence', label: 'Influência', min: 0, max: 1, step: 0.01, tip: 'Mistura com a animação original' }]" :key="p.key" :title="p.tip">
+								<span>{{ p.label }}</span>
+								<input type="range" :min="p.min" :max="p.max" :step="p.step" :value="paramValue(mod, p.key)"
+									@pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, p.key, $event.target.value)" @change="commitDraft(mod, p.key, $event.target.value)">
+								<b class="range-value">{{ paramValue(mod, p.key).toFixed(2) }}</b>
+								<button class="param-key" :class="paramKeyState(mod, p.key)" @click="toggleParamKey(mod, p.key)" :title="paramKeyState(mod, p.key) === 'key' ? 'Remover o keyframe deste tempo' : 'Inserir keyframe deste parâmetro no tempo atual (anima o parâmetro)'"></button>
+							</div>
+							<div class="field" v-for="p in [
+								{ key: 'bounce', label: 'Quique', tip: '0 = não quica; 1 = quica quase sem perder altura' },
+								{ key: 'friction', label: 'Atrito', tip: 'Quanto o chão freia o deslizamento' },
+								{ key: 'drag', label: 'Resist. do ar', tip: 'Freia o movimento no ar' }]" :key="p.key" :title="p.tip">
+								<span>{{ p.label }}</span>
+								<input type="range" min="0" max="1" step="0.01" :value="draftOr(mod, p.key)" @pointerdown="pushUndo()" @input="draftParam(mod, p.key, $event.target.value)" @change="mod[p.key] = Number($event.target.value); clearDraft(mod, p.key); refreshPose()">
+								<b class="range-value">{{ Number(draftOr(mod, p.key)).toFixed(2) }}</b>
+							</div>
+							<div class="rb-collide">
+								<span class="label">Colide com</span>
+								<label class="check"><input type="checkbox" :checked="mod.collideGround" @change="setModifierField(mod, 'collideGround', $event.target.checked)"> Chão</label>
+								<label class="check" title="Altura do chão (px, espaço do modelo)" v-if="mod.collideGround"><input type="number" class="num" step="0.5" :value="mod.groundY" @change="setModifierField(mod, 'groundY', Number($event.target.value) || 0)"> px</label>
+								<label class="check" title="Hitboxes dos outros bones do modelo (os que já encostam na cadeia na pose inicial, como o parente, são ignorados)"><input type="checkbox" :checked="mod.collideBones" @change="setModifierField(mod, 'collideBones', $event.target.checked)"> Bones do modelo</label>
+								<label class="check" title="Os segmentos da própria cadeia não se atravessam"><input type="checkbox" :checked="mod.selfCollide" @change="setModifierField(mod, 'selfCollide', $event.target.checked)"> Entre si</label>
+							</div>
+							<p class="hint">O tamanho de cada parte vem da hitbox do bone (painel Hitbox; <a href="#" @click.prevent="runAction('toggle_hitboxes')">{{ showHitboxes ? 'esconder' : 'mostrar' }} hitboxes</a>). Dê play para ver; a simulação usa a animação inteira.</p>
+							<div class="modifier-actions">
+								<select class="bake-precision" v-model.number="bakeTolerance" title="Precisão do bake (graus)"><option :value="0.1">Bake: máxima</option><option :value="0.3">Bake: alta</option><option :value="0.5">Bake: média</option><option :value="1">Bake: leve</option><option :value="2">Bake: mínima</option></select>
+								<button class="tool small primary" @click="bakeModifiers(mod)" :disabled="!mod.enabled || !animation" title="Grava a simulação em keyframes de rotação (e de posição, no modo solto)">Cozinhar (bake)</button>
+							</div>
+						</template>
+						<template v-if="mod.type === 'physics'">
+							<div class="field" v-for="p in [
+								{ key: 'stiffness', label: 'Rigidez', min: 0, max: 1, step: 0.01, tip: 'Rapidez com que a cadeia alcança a animação. 0 = mole (muito atraso), 1 = dura (sem física)' },
+								{ key: 'gravity', label: 'Gravidade', min: 0, max: 2, step: 0.01, tip: 'Quanto a cadeia cai/pende para baixo' },
+								{ key: 'damping', label: 'Amortecimento', min: 0, max: 1, step: 0.01, tip: 'Controla o balanço. 0 = balança bastante; 0,5 = um balanço suave; 1 = sem balanço, só atraso suave (a cadeia sempre acaba alcançando a pose)' },
+								{ key: 'influence', label: 'Influência', min: 0, max: 1, step: 0.01, tip: 'Mistura com a animação original' }]" :key="p.key" :title="p.tip">
+								<span>{{ p.label }}</span>
+								<input type="range" :min="p.min" :max="p.max" :step="p.step" :value="paramValue(mod, p.key)"
+									@pointerdown="pushUndo()" @keydown="pushUndo()" @input="draftParam(mod, p.key, $event.target.value)" @change="commitDraft(mod, p.key, $event.target.value)">
+								<b class="range-value">{{ paramValue(mod, p.key).toFixed(2) }}</b>
+								<button class="param-key" :class="paramKeyState(mod, p.key)" @click="toggleParamKey(mod, p.key)" :title="paramKeyState(mod, p.key) === 'key' ? 'Remover o keyframe deste tempo' : 'Inserir keyframe deste parâmetro no tempo atual (anima o parâmetro)'"></button>
+							</div>
+							<label class="check" title="Desligado: girar um bone da cadeia com o gizmo grava um Ajuste por cima da simulação (corrige sobreposições naquele momento). Ligado: o giro muda a pose base que a simulação segue (a física pausa enquanto você gira)."><input type="checkbox" :checked="mod.gizmoBase" @change="setModifierField(mod, 'gizmoBase', $event.target.checked)"> Girar edita a pose base</label>
+							<p class="hint">A simulação usa a animação inteira{{ animation && animation.loop === 'loop' ? ' (em loop, se o fim voltar à pose do começo, a cadeia emenda o fim no começo; senão, começa assentada na pose inicial)' : '' }}. Dê play para ver; arrastar os sliders atualiza na hora.</p>
+							<div class="modifier-actions">
+								<select class="bake-precision" v-model.number="bakeTolerance" title="Precisão do bake: quanto a curva cozinhada pode se afastar do resultado (graus). Os keyframes são curvas suaves (catmull-rom), então menos keyframes não deixam o movimento tremido. Vale também para salvar .bbmodel."><option :value="0.1">Bake: máxima</option><option :value="0.3">Bake: alta</option><option :value="0.5">Bake: média</option><option :value="1">Bake: leve</option><option :value="2">Bake: mínima</option></select>
+								<button class="tool small primary" @click="bakeModifiers(mod)" :disabled="!mod.enabled || !animation" title="Grava a simulação em keyframes de rotação suaves (poucos keyframes, conforme a precisão), para o Blockbench e o Minecraft">Cozinhar (bake)</button>
+							</div>
+						</template>
+					</div>
+				</section>
+				</template>
+				<section class="panel-section" v-if="activePropsTab === 'project'">
+					<h3>Projeto</h3>
+					<div class="props">
+						<div><span>Elementos</span><b>{{ elementCount }}</b></div>
+						<div><span>Texturas</span><b>{{ project.textures.length }}</b></div>
+						<div><span>Animações</span><b>{{ project.animations.length }}</b></div>
+						<div v-if="project.format === 'bbmodel'"><span>Versão</span><b>{{ project.formatVersion }}</b></div>
+					</div>
+					<div class="tool-grid">
+						<button class="tool small" @click="runValidator">Validar para o Minecraft</button>
+						<button class="tool small" @click="importFromModel">Importar animações de outro modelo…</button>
+						<button class="tool small" @click="askGenerateCycle()">Gerar animação…</button>
+						<button class="tool small" @click="askController">Animation controller…</button>
+						<button class="tool small" @click="askExportVideo" :disabled="!animation">Exportar vídeo / GIF…</button>
+					</div>
+				</section>
+				<section class="panel-section reference-section" v-if="activePropsTab === 'project'">
+					<h3>Referência no viewport</h3>
+					<p class="hint-text" v-if="!reference">Imagem ou vídeo por cima do viewport, para copiar o movimento (o vídeo segue a timeline).</p>
+					<div class="tool-grid">
+						<button class="tool small" @click="loadReference">{{ reference ? 'Trocar…' : 'Carregar imagem / vídeo…' }}</button>
+						<template v-if="reference">
+							<button class="tool small" @click="reference.visible = !reference.visible">{{ reference.visible ? 'Esconder' : 'Mostrar' }}</button>
+							<button class="tool small" @click="removeReference">Remover</button>
+						</template>
+					</div>
+					<template v-if="reference">
+						<p class="hint-text ref-name">{{ reference.name }}</p>
+						<label class="field"><span>Opacidade</span><input type="range" min="0.05" max="1" step="0.05" v-model.number="reference.opacity"></label>
+						<label class="field"><span>Tamanho</span><input type="range" min="0.2" max="3" step="0.05" v-model.number="reference.scale"></label>
+						<label class="field"><span>Posição X</span><input type="range" min="-60" max="60" step="1" v-model.number="reference.x"></label>
+						<label class="field"><span>Posição Y</span><input type="range" min="-60" max="60" step="1" v-model.number="reference.y"></label>
+						<label class="field" v-if="reference.type === 'video'"><span>Atraso (s)</span><input type="number" step="0.05" v-model.number="reference.offset" @change="syncReferenceVideo"></label>
+					</template>
+				</section>
+				<section class="panel-section poses-section anims-section" v-if="activePropsTab === 'anims'">
+					<h3>Biblioteca de animações</h3>
+					<div class="seg">
+						<button :class="{ active: animLibTab === 'presets' }" @click="animLibTab = 'presets'">Prontas</button>
+						<button :class="{ active: animLibTab === 'mine' }" @click="animLibTab = 'mine'">Minhas ({{ animLibrary.length }})</button>
+					</div>
+					<input class="lib-search" type="search" v-model="animLibQuery" placeholder="Buscar (walk, ataque, cauda…)">
+					<template v-if="animLibTab === 'presets'">
+						<p class="hint-text">Geradas para este modelo pelos papéis dos bones (pernas, braços, cabeça, cauda, asas). Clique para conferir os bones e criar.</p>
+						<div class="preset-list">
+							<button class="preset-item" v-for="p in shownPresets" :key="p.id" @click="askGenerateCycle(p.id)" :title="p.desc">
+								<span class="preset-icon">{{ p.icon }}</span>
+								<span class="preset-text"><b>{{ p.label }}</b><small>{{ p.desc }}</small></span>
+								<span class="preset-meta">{{ p.length }}s · {{ p.loop === 'loop' ? 'loop' : p.loop === 'hold' ? 'mantém' : 'uma vez' }}</span>
+							</button>
+						</div>
+					</template>
+					<template v-else>
+						<div class="lib-actions">
+							<button class="tool small primary" @click="saveAnimationToLibrary()" :disabled="!animation">★ Salvar "{{ animation ? animation.name.replace(/^animation\.[^.]*\./, '') : '—' }}"</button>
+							<button class="tool small" @click="importAnimLibrary()" title="Importar um arquivo .ablib">Importar…</button>
+							<button class="tool small" @click="exportAnimLibrary" :disabled="!animLibrary.length" title="Exportar a biblioteca inteira como .ablib (para outro PC ou para compartilhar)">Exportar…</button>
+						</div>
+						<p class="hint-text">Clique: adiciona como animação nova neste modelo (bones pelo nome, depois pelo papel: perna, braço, cabeça…) · ⇋ adiciona espelhada · ⟳ troca pela animação selecionada. A biblioteca vale para todos os modelos.</p>
+						<div class="pose-grid">
+							<div class="pose-card" v-for="entry in shownLibrary" :key="entry.id">
+								<img v-if="entry.thumb" :src="entry.thumb" @click="addLibraryAnimation(entry, false)" :title="'Adicionar a este modelo (' + entry.animators.length + ' bones · ' + entry.length + 's · ' + entry.loop + (entry.model ? ' · de ' + entry.model : '') + ')'">
+								<div v-else class="pose-thumb-empty" @click="addLibraryAnimation(entry, false)" title="Adicionar a este modelo">▶</div>
+								<input class="pose-name" :value="entry.name" @change="renameLibraryEntry(entry, $event.target.value)">
+								<input class="lib-tags" :value="entry.tags" placeholder="tags" @change="setLibraryTags(entry, $event.target.value)" title="Tags para a busca">
+								<div class="pose-actions">
+									<button class="mini" @click="addLibraryAnimation(entry, true)" title="Adicionar espelhada (left ↔ right)">⇋</button>
+									<button class="mini" @click="updateLibraryEntry(entry)" :disabled="!animation" title="Trocar pela animação selecionada">⟳</button>
+									<button class="mini" @click="removeLibraryEntry(entry)" title="Excluir da biblioteca">×</button>
+								</div>
+							</div>
+						</div>
+						<p class="empty" v-if="!shownLibrary.length">{{ animLibrary.length ? 'Nada encontrado.' : 'Nenhuma animação salva. Selecione uma e clique em ★ Salvar.' }}</p>
+					</template>
+				</section>
+				<section class="panel-section poses-section" v-if="activePropsTab === 'poses'">
+					<h3>Biblioteca de poses</h3>
+					<div class="seg">
+						<button :class="{ active: poseScope === 'project' }" @click="poseScope = 'project'">Deste projeto ({{ projectPoses.length }})</button>
+						<button :class="{ active: poseScope === 'global' }" @click="poseScope = 'global'">Global ({{ globalPoses.length }})</button>
+					</div>
+					<button class="tool small primary" @click="savePose(poseScope)">Salvar pose {{ selectedBones.length ? 'dos ' + selectedBones.length + ' bone(s) selecionado(s)' : 'do modelo inteiro' }}</button>
+					<p class="hint-text">Clique: aplica no tempo atual (com bones selecionados, só neles) · ⇋ aplica espelhada (left ↔ right). As poses globais valem para qualquer modelo com os mesmos nomes de bones.</p>
+					<div class="pose-grid">
+						<div class="pose-card" v-for="pose in shownPoses" :key="pose.id">
+							<img v-if="pose.thumb" :src="pose.thumb" @click="applyPose(pose, false)" :title="'Aplicar (' + Object.keys(pose.bones).length + ' bones)'">
+							<div v-else class="pose-thumb-empty" @click="applyPose(pose, false)">◆</div>
+							<input class="pose-name" :value="pose.name" @change="renamePose(pose, $event.target.value)">
+							<div class="pose-actions">
+								<button class="mini" @click="applyPose(pose, true)" title="Aplicar espelhada (left ↔ right)">⇋</button>
+								<button class="mini" @click="copyPoseTo(pose, poseScope === 'global' ? 'project' : 'global')" :title="poseScope === 'global' ? 'Copiar para o projeto' : 'Copiar para a biblioteca global'">⇪</button>
+								<button class="mini" @click="removePose(pose)" title="Excluir">×</button>
+							</div>
+						</div>
+					</div>
+					<p class="empty" v-if="!shownPoses.length">Nenhuma pose salva.</p>
+				</section>
+				<section class="panel-section sets-section" v-if="activePropsTab === 'sets'">
+					<h3>Conjuntos de seleção</h3>
+					<button class="tool small primary" @click="addSelectionSet" :disabled="!selectedBones.length">Criar com os {{ selectedBones.length }} bone(s) selecionado(s)</button>
+					<p class="hint-text">Clique seleciona (Ctrl/Shift: soma à seleção). Alt+1…9 seleciona pelo número.</p>
+					<div class="set-row" v-for="(set, i) in selectionSets" :key="set.id">
+						<kbd>{{ i < 9 ? 'Alt+' + (i + 1) : '' }}</kbd>
+						<input class="set-name" v-model="set.name">
+						<button class="tool small" @click="selectSet(set, $event.ctrlKey || $event.shiftKey)">Selecionar ({{ set.bones.length }})</button>
+						<button class="mini" @click="updateSet(set)" title="Trocar pelos bones selecionados">⟳</button>
+						<button class="mini" @click="removeSet(set)" title="Excluir">×</button>
+					</div>
+					<p class="empty" v-if="!selectionSets.length">Nenhum conjunto. Selecione bones (Ctrl+clique) e crie um.</p>
+				</section>
+				</div>
+			</div>
+		</aside>
+	</main>
+
+	<!-- Configurações: atalhos -->
+		<div class="ctx-menu" v-if="ctxMenu" ref="ctxMenu" :style="{ left: ctxMenu.left + 'px', top: ctxMenu.top + 'px', visibility: ctxMenu.ready ? 'visible' : 'hidden' }" @mousedown.stop @contextmenu.prevent>
+			<div class="ctx-title">{{ ctxMenu.title }}</div>
+			<template v-for="(it, i) in ctxMenu.items">
+				<div v-if="it.separator" class="menu-separator" :key="'s' + i"></div>
+				<div v-else :key="it.id" class="ctx-item" :data-id="it.id" :class="{ active: ctxMenu.active === it.id, disabled: it.enabled === false, parent: !!it.children }"
+					@mouseenter="ctxHover(it)" @click="runContextItem(it)">
+					<span>{{ it.label }}</span><kbd v-if="it.kbd">{{ it.kbd }}</kbd><span class="ctx-arrow" v-if="it.children">▸</span>
+					<div class="ctx-sub" v-if="it.children && ctxMenu.sub === it.id">
+						<div v-for="c in it.children" :key="c.id" class="ctx-item" :class="{ active: ctxMenu.subActive === c.id, disabled: c.enabled === false }"
+							@mouseenter="ctxMenu.subActive = c.id" @click.stop="runContextItem(c, it)">
+							<span>{{ c.label }}</span><kbd v-if="c.kbd">{{ c.kbd }}</kbd>
+						</div>
+					</div>
+				</div>
+			</template>
+		</div>
+	<div class="palette-backdrop" v-if="paletteOpen" @mousedown.self="paletteOpen = false">
+		<div class="palette">
+			<input ref="paletteInput" v-model="paletteQuery" @input="paletteIndex = 0" @keydown="paletteKey" placeholder="Buscar ação…  (↑↓ escolhe · Enter executa · Esc fecha)">
+			<div class="palette-list" ref="paletteList">
+				<div v-for="(it, i) in paletteItems" :key="it.id" class="palette-item" :class="{ active: i === paletteIndex }" @mouseenter="paletteIndex = i" @click="runPaletteItem(it)">
+					<span class="palette-cat">{{ it.recent ? 'Recente' : it.category }}</span><span class="palette-label">{{ it.label }}</span><kbd v-if="it.kbd">{{ it.kbd }}</kbd>
+				</div>
+				<p class="empty" v-if="!paletteItems.length">Nada encontrado.</p>
+			</div>
+		</div>
+	</div>
+	<div class="history-panel" v-if="historyOpen && project">
+		<div class="history-head"><b>Histórico</b><span class="hint-text">clique para voltar a um passo</span><button class="mini" @click="historyOpen = false">×</button></div>
+		<div class="history-list">
+			<div v-for="h in historyList" :key="h.i" class="history-item" :class="h.state" @click="gotoHistory(h)">
+				<span class="history-dot"></span><span class="history-label">{{ h.label }}</span><small v-if="h.time">{{ new Date(h.time).toLocaleTimeString().slice(0, 5) }}</small>
+			</div>
+		</div>
+	</div>
+	<div class="modal-backdrop" v-if="newAnimDialog" @mousedown.self="newAnimDialog = null">
+		<form class="modal tool-dialog new-anim-dialog" @submit.prevent="submitNewAnimation">
+			<div class="modal-header"><h2>Nova animação</h2><button type="button" class="mini" @click="newAnimDialog = null">×</button></div>
+			<div class="modal-body">
+				<label class="tool-field"><span>Nome</span><input type="text" v-model="newAnimDialog.name" spellcheck="false"></label>
+				<label class="tool-field number"><span>Duração (s)</span><input type="number" step="0.05" min="0.05" v-model.number="newAnimDialog.length"></label>
+				<label class="tool-field select"><span>Loop</span>
+					<select v-model="newAnimDialog.loop"><option value="loop">Repetir</option><option value="once">Uma vez</option><option value="hold">Manter no fim</option></select>
+				</label>
+				<h3 class="na-title">Modificadores dos bones</h3>
+				<label class="tool-field select"><span>Copiar de</span>
+					<select v-model="newAnimDialog.from" @change="newAnimSelectAll(true)">
+						<option value="">(nenhuma: começar sem modificadores)</option>
+						<option v-for="a in project.animations" :key="a.uuid" :value="a.uuid">{{ a.name }} ({{ (a.modifiers || []).length }})</option>
+					</select>
+				</label>
+				<template v-if="newAnimSourceMods.length">
+					<div class="na-quick">
+						<button type="button" class="tool small" @click="newAnimSelectAll(true)">Todos</button>
+						<button type="button" class="tool small" @click="newAnimSelectAll(false)">Nenhum</button>
+					</div>
+					<div class="na-mods">
+						<label class="na-mod" v-for="m in newAnimSourceMods" :key="m.uuid">
+							<input type="checkbox" v-model="newAnimDialog.chosen[m.uuid]">
+							<span class="na-type" :class="'t-' + m.type">{{ newAnimModLabel(m).type }}</span>
+							<span class="na-name">{{ newAnimModLabel(m).name }}</span>
+							<small v-if="newAnimModLabel(m).bone">{{ newAnimModLabel(m).bone }}</small>
+							<small v-if="!m.enabled" class="na-off">desligado</small>
+						</label>
+					</div>
+					<p class="hint-text">Os marcados vão para a animação nova com as mesmas configurações. Os keyframes não vão junto: alvos de IK/Look At começam no repouso.</p>
+				</template>
+				<p class="hint-text" v-else-if="newAnimDialog.from">Essa animação não tem modificadores.</p>
+			</div>
+			<div class="modal-footer">
+				<div class="spacer"></div>
+				<button type="button" class="tool" @click="newAnimDialog = null">Cancelar</button>
+				<button type="submit" class="tool primary-small">Criar{{ newAnimSourceMods.filter(m => newAnimDialog.chosen[m.uuid]).length ? ' com ' + newAnimSourceMods.filter(m => newAnimDialog.chosen[m.uuid]).length + ' modificador(es)' : '' }}</button>
+			</div>
+		</form>
+	</div>
+	<div class="modal-backdrop" v-if="toolDialog" @mousedown.self="toolDialog = null">
+		<form class="modal tool-dialog" @submit.prevent="submitToolDialog">
+			<div class="modal-header"><h2>{{ toolDialog.title }}</h2><button type="button" class="mini" @click="toolDialog = null">×</button></div>
+			<div class="modal-body">
+				<p class="hint-text" v-if="toolDialog.text">{{ toolDialog.text }}</p>
+				<label v-for="f in toolDialog.fields" :key="f.key" class="tool-field" :class="f.type">
+					<span>{{ f.label }}</span>
+					<input v-if="f.type === 'number'" type="number" :step="f.step || 'any'" :min="f.min" :max="f.max" v-model.number="toolDialog.values[f.key]">
+					<input v-else-if="f.type === 'checkbox'" type="checkbox" v-model="toolDialog.values[f.key]">
+					<select v-else-if="f.type === 'select'" v-model="toolDialog.values[f.key]"><option v-for="o in f.options" :key="o[0]" :value="o[0]">{{ o[1] }}</option></select>
+					<input v-else type="text" v-model="toolDialog.values[f.key]" spellcheck="false">
+				</label>
+			</div>
+			<div class="modal-footer">
+				<button type="button" class="tool" v-if="toolDialog.extra" @click="toolDialogExtra">{{ toolDialog.extra.label }}</button>
+				<div class="spacer"></div>
+				<button type="button" class="tool" @click="toolDialog = null">Cancelar</button>
+				<button type="submit" class="tool primary-small">{{ toolDialog.ok }}</button>
+			</div>
+		</form>
+	</div>
+	<div class="modal-backdrop" v-if="validatorOpen" @mousedown.self="validatorOpen = false">
+		<div class="modal validator">
+			<div class="modal-header"><h2>Validação para o Minecraft</h2><button class="mini" @click="validatorOpen = false">×</button></div>
+			<div class="modal-body">
+				<div v-for="(it, i) in validatorItems" :key="i" class="val-item" :class="it.level" @click="gotoValidatorItem(it)">
+					<span class="val-level">{{ { erro: 'Erro', aviso: 'Aviso', info: 'Info', ok: 'OK' }[it.level] }}</span><span>{{ it.text }}</span>
+				</div>
+			</div>
+			<div class="modal-footer"><div class="spacer"></div><button class="tool" @click="runValidator">Validar de novo</button><button class="tool primary-small" @click="validatorOpen = false">Fechar</button></div>
+		</div>
+	</div>
+	<div class="modal-backdrop" v-if="retarget" @mousedown.self="retarget = null">
+		<div class="modal retarget">
+			<div class="modal-header"><h2>Importar animações de {{ retarget.file }}</h2><button class="mini" @click="retarget = null">×</button></div>
+			<div class="modal-body">
+				<h4>Animações</h4>
+				<label class="check-row" v-for="a in retarget.animations" :key="a.name"><input type="checkbox" v-model="a.on"> {{ a.name }} <span class="hint-text">({{ a.bones.length }} bones)</span></label>
+				<h4>Bones: origem → este modelo</h4>
+				<p class="hint-text">Escolhidos pelos nomes mais parecidos. Bones sem destino são ignorados.</p>
+				<div class="retarget-map">
+					<template v-for="s in retarget.sourceBones">
+						<span :key="'s' + s" class="rt-src" :class="{ missing: !retarget.map[s] }">{{ s }}</span>
+						<select :key="'d' + s" v-model="retarget.map[s]"><option value="">(ignorar)</option><option v-for="b in boneList.filter(b => !b.locator)" :key="b.uuid" :value="b.uuid">{{ b.name }}</option></select>
+					</template>
+				</div>
+			</div>
+			<div class="modal-footer"><div class="spacer"></div><button class="tool" @click="retarget = null">Cancelar</button><button class="tool primary-small" @click="applyRetarget">Importar</button></div>
+		</div>
+	</div>
+	<div class="export-progress" v-if="exportProgress"><b>Exportando vídeo…</b> {{ exportProgress.done }} / {{ exportProgress.total }} quadros<div class="bar"><div :style="{ width: (exportProgress.done / exportProgress.total * 100) + '%' }"></div></div></div>
+	<div class="modal-backdrop" v-if="closePrompt" @mousedown.self="answerUnsaved('cancel')">
+		<div class="modal unsaved-prompt">
+			<div class="modal-header"><h2>{{ closePrompt.title }}</h2></div>
+			<div class="modal-body">
+				<p>{{ closePrompt.names.length > 1 ? 'Estes projetos têm alterações não salvas:' : 'O projeto tem alterações não salvas:' }}</p>
+				<ul class="unsaved-list"><li v-for="n in closePrompt.names" :key="n">{{ n }}</li></ul>
+			</div>
+			<div class="modal-footer">
+				<button class="tool" @click="answerUnsaved('discard')">{{ closePrompt.discardLabel }}</button>
+				<div class="spacer"></div>
+				<button class="tool" @click="answerUnsaved('cancel')">Cancelar</button>
+				<button class="tool primary-small" @click="answerUnsaved('save')">{{ closePrompt.saveLabel }}</button>
+			</div>
+		</div>
+	</div>
+	<div class="modal-backdrop" v-if="settingsOpen" @mousedown.self="settingsOpen = false; capturingAction = null">
+		<div class="modal settings">
+			<div class="modal-header">
+				<h2>Configurações</h2>
+				<button class="mini" @click="settingsOpen = false; capturingAction = null">×</button>
+			</div>
+			<div class="modal-body">
+				<div class="keybind-group settings-general">
+					<h4>Salvar</h4>
+					<label class="check-row"><input type="checkbox" v-model="confirmUnsaved"> Perguntar antes de sair ou fechar uma aba com alterações não salvas</label>
+					<label class="check-row">Salvamento automático a cada
+						<input type="number" class="autosave-min" min="0" max="120" step="1" :value="autosaveMinutes" @change="autosaveMinutes = Math.max(0, Math.min(120, Math.round(Number($event.target.value) || 0)))"> minutos
+						<span class="hint-text">{{ autosaveMinutes > 0 ? '(0 desliga)' : '(desligado)' }}</span>
+					</label>
+					<p class="hint-text">O salvamento automático grava a aba aberta no próprio .abmodel quando há alterações (um projeto aberto de .bbmodel ou .geo.json precisa ser salvo uma vez como .abmodel antes).<template v-if="lastAutosave"> Último: {{ lastAutosave }}.</template></p>
+				</div>
+				<div class="keybind-group settings-general style-skill">
+					<h4>Skill de estilo (Claude)</h4>
+					<p class="hint-text">As animações dos .abmodel/.bbmodel desta pasta (e subpastas) são analisadas e viram uma skill do Claude Code: um SKILL.md com o seu jeito de animar (duração, amplitude de cada parte do corpo, atraso entre as partes, espaçamento e interpolação dos keyframes, modificadores) e amostras de keyframes. O Claude usa como referência para animar igual a você.</p>
+					<div class="style-row">
+						<input type="text" class="style-folder" :value="styleFolder || '(nenhuma pasta)'" readonly :title="styleFolder">
+						<button class="tool small" @click="pickStyleFolder()">{{ styleFolder ? 'Trocar…' : 'Escolher pasta…' }}</button>
+						<button class="tool small primary-small" @click="updateStyleSkill()" :disabled="!styleFolder || styleBusy">{{ styleBusy ? 'Analisando…' : 'Atualizar skill' }}</button>
+						<button class="tool small" @click="openStyleSkill()" :disabled="!styleInfo" title="Mostrar o SKILL.md na pasta">Abrir</button>
+					</div>
+					<label class="check-row"><input type="checkbox" v-model="styleAutoUpdate"> Atualizar sozinha ao salvar um arquivo desta pasta</label>
+					<p class="hint-text" v-if="styleInfo">Última atualização: {{ new Date(styleInfo.mtime).toLocaleString('pt-BR') }}<template v-if="styleInfo.animations"> · {{ styleInfo.animations }} animações</template> · <span class="mono">{{ styleInfo.path }}</span></p>
+				</div>
+				<div class="keybind-group settings-general update-box" v-if="updateInfo">
+					<h4>Atualizações</h4>
+					<label class="check-row"><input type="checkbox" :checked="updateInfo.enabled" @change="setAutoUpdate($event.target.checked)"> Atualizar automaticamente pela branch <b>{{ updateInfo.branch }}</b> do GitHub ({{ updateInfo.repo }})</label>
+					<p class="hint-text">A versão nova é baixada em segundo plano e aplicada quando você fecha o AnimatorBench; na próxima abertura ela já está em uso. Se uma versão falhar ao abrir, o programa volta para a anterior sozinho.</p>
+					<div class="style-row">
+						<span class="hint-text">Versão: <span class="mono">{{ updateInfo.current && updateInfo.current.sha ? updateInfo.current.sha.slice(0, 7) : 'desenvolvimento' }}</span><template v-if="updateInfo.current && updateInfo.current.date"> ({{ new Date(updateInfo.current.date).toLocaleDateString('pt-BR') }})</template> · {{ updateStatusText(updateInfo) }}</span>
+						<span style="flex:1"></span>
+						<button class="tool small" @click="checkUpdateNow()" :disabled="updateInfo.status === 'checking' || updateInfo.status === 'downloading'">Verificar agora</button>
+					</div>
+				</div>
+				<h3 class="settings-sub">Atalhos do teclado</h3>
+				<p class="hint-text">Clique em um atalho e pressione a nova combinação de teclas. Esc cancela.</p>
+				<div v-for="(list, category) in actionsByCategory" :key="category" class="keybind-group">
+					<h4>{{ category }}</h4>
+					<div v-for="action in list" :key="action.id" class="keybind-row" :class="{ conflict: conflicts[action.id] }">
+						<span class="keybind-label">{{ action.label }}</span>
+						<button class="keybind" :class="{ capturing: capturingAction === action.id }" @click="capturingAction = action.id">
+							{{ capturingAction === action.id ? 'Pressione as teclas…' : (combo(action.id) || '—') }}
+						</button>
+						<button class="mini" title="Remover atalho" @click="clearKeybind(action.id)">⌫</button>
+						<button class="mini" title="Restaurar padrão" @click="resetKeybind(action.id)" :disabled="keybinds[action.id] === action.default">↺</button>
+					</div>
+				</div>
+			</div>
+			<div class="modal-footer">
+				<span class="warn small" v-if="Object.keys(conflicts).length">⚠ Há atalhos repetidos (destacados).</span>
+				<div class="spacer"></div>
+				<button class="tool" @click="resetAllKeybinds">Restaurar todos os padrões</button>
+				<button class="tool primary-small" @click="settingsOpen = false">Fechar</button>
+			</div>
+		</div>
+	</div>
+
+	<!-- Sobre -->
+	<div class="modal-backdrop" v-if="aboutOpen" @mousedown.self="aboutOpen = false">
+		<div class="modal about">
+			<img class="logo-full" src="assets/logo.svg" alt="AnimatorBench" draggable="false">
+			<p>Editor de animações para modelos low-poly.<br>Electron · three.js · Vue 2</p>
+			<button class="tool" @click="aboutOpen = false">Fechar</button>
+		</div>
+	</div>
+</div>
+</body>
+</html>

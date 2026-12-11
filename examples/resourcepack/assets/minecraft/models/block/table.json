@@ -1,0 +1,231 @@
+{
+	"textures": {
+		"top": "block/planks",
+		"leg": "block/checker",
+		"particle": "#top"
+	},
+	"elements": [
+		{
+			"name": "top",
+			"from": [
+				0,
+				13,
+				0
+			],
+			"to": [
+				16,
+				16,
+				16
+			],
+			"faces": {
+				"north": {
+					"texture": "#top"
+				},
+				"south": {
+					"texture": "#top"
+				},
+				"east": {
+					"texture": "#top"
+				},
+				"west": {
+					"texture": "#top"
+				},
+				"up": {
+					"texture": "#top"
+				},
+				"down": {
+					"texture": "#top"
+				}
+			}
+		},
+		{
+			"name": "leg_1",
+			"from": [
+				1,
+				0,
+				1
+			],
+			"to": [
+				3,
+				13,
+				3
+			],
+			"faces": {
+				"north": {
+					"texture": "#leg"
+				},
+				"south": {
+					"texture": "#leg"
+				},
+				"east": {
+					"texture": "#leg"
+				},
+				"west": {
+					"texture": "#leg"
+				},
+				"down": {
+					"texture": "#leg"
+				}
+			}
+		},
+		{
+			"name": "leg_2",
+			"from": [
+				13,
+				0,
+				1
+			],
+			"to": [
+				15,
+				13,
+				3
+			],
+			"faces": {
+				"north": {
+					"texture": "#leg"
+				},
+				"south": {
+					"texture": "#leg"
+				},
+				"east": {
+					"texture": "#leg"
+				},
+				"west": {
+					"texture": "#leg"
+				},
+				"down": {
+					"texture": "#leg"
+				}
+			}
+		},
+		{
+			"name": "leg_3",
+			"from": [
+				1,
+				0,
+				13
+			],
+			"to": [
+				3,
+				13,
+				15
+			],
+			"faces": {
+				"north": {
+					"texture": "#leg"
+				},
+				"south": {
+					"texture": "#leg"
+				},
+				"east": {
+					"texture": "#leg"
+				},
+				"west": {
+					"texture": "#leg"
+				},
+				"down": {
+					"texture": "#leg"
+				}
+			}
+		},
+		{
+			"name": "leg_4",
+			"from": [
+				13,
+				0,
+				13
+			],
+			"to": [
+				15,
+				13,
+				15
+			],
+			"faces": {
+				"north": {
+					"texture": "#leg"
+				},
+				"south": {
+					"texture": "#leg"
+				},
+				"east": {
+					"texture": "#leg"
+				},
+				"west": {
+					"texture": "#leg"
+				},
+				"down": {
+					"texture": "#leg"
+				}
+			}
+		},
+		{
+			"name": "vase",
+			"from": [
+				6,
+				16,
+				6
+			],
+			"to": [
+				10,
+				21,
+				10
+			],
+			"rotation": {
+				"origin": [
+					8,
+					16,
+					8
+				],
+				"axis": "y",
+				"angle": 45
+			},
+			"faces": {
+				"north": {
+					"texture": "#leg",
+					"uv": [
+						0,
+						0,
+						4,
+						5
+					]
+				},
+				"south": {
+					"texture": "#leg",
+					"uv": [
+						0,
+						0,
+						4,
+						5
+					]
+				},
+				"east": {
+					"texture": "#leg",
+					"uv": [
+						0,
+						0,
+						4,
+						5
+					]
+				},
+				"west": {
+					"texture": "#leg",
+					"uv": [
+						0,
+						0,
+						4,
+						5
+					]
+				},
+				"up": {
+					"texture": "#leg",
+					"uv": [
+						0,
+						0,
+						4,
+						5
+					]
+				}
+			}
+		}
+	]
+}

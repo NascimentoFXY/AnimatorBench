@@ -1,0 +1,295 @@
+// Componente de timeline: régua de tempo, trilhas por bone/canal e keyframes
+export const CHANNELS = ['rotation', 'position', 'scale'];
+export const CHANNEL_LABELS = { rotation: 'Rotação', position: 'Posição', scale: 'Escala', adjust: 'Ajuste',
+	'param:influence': 'Influência', 'param:poleAngle': 'Ângulo do pole', 'param:stiffness': 'Rigidez', 'param:gravity': 'Gravidade', 'param:damping': 'Amortecimento', 'param:angle': 'Ângulo',
+	'param:minX': 'Mín. X', 'param:maxX': 'Máx. X', 'param:minY': 'Mín. Y', 'param:maxY': 'Máx. Y', 'param:minZ': 'Mín. Z', 'param:maxZ': 'Máx. Z', 'param:globalSpace': 'Espaço (local → global)', 'param:thighLength': 'Coxa virtual', 'param:offsetX': 'Offset X', 'param:offsetY': 'Offset Y', 'param:offsetZ': 'Offset Z',
+	'param:ampX': 'Amplitude X', 'param:ampY': 'Amplitude Y', 'param:ampZ': 'Amplitude Z', 'param:frequency': 'Frequência' };
+// Classe CSS do canal (parâmetros de modificador têm uma cor só)
+export const channelClass = (ch) => ch && ch.startsWith('param:') ? 'param' : ch;
+const NAME_WIDTH = 170;
+const PAD = 10; // margem antes do tempo 0
+const TICK_STEPS = [1 / 24, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10];
+
+export default {
+	name: 'timeline-panel',
+	// rows: [{ target, name, animator, channels }] (channels: canais com keyframes, mostrados na trilha)
+	props: ['animation', 'rows', 'time', 'selectedBone', 'selectedBones', 'selectedKeyframes', 'onionTime', 'markers', 'previewRange', 'pinned'],
+	data: () => ({
+		pps: 160, // pixels por segundo
+		viewWidth: 800,
+		channels: CHANNELS,
+		labels: CHANNEL_LABELS,
+		nameWidth: NAME_WIDTH,
+		pad: PAD,
+		box: null, // caixa de seleção { x1, y1, x2, y2 } em coordenadas do conteúdo
+	}),
+	computed: {
+		selectedSet() {
+			return new Set(this.selectedKeyframes);
+		},
+		lastKeyframeTime() {
+			let max = 0;
+			if (this.animation) for (const a of this.animation.animators) for (const kf of a.keyframes) max = Math.max(max, kf.time);
+			return max;
+		},
+		duration() {
+			const content = Math.max(this.animation ? this.animation.length || 0 : 0, this.lastKeyframeTime) + 1;
+			return Math.max(content, (this.viewWidth - NAME_WIDTH - 20) / this.pps);
+		},
+		trackWidth() {
+			return this.duration * this.pps + PAD;
+		},
+		boxStyle() {
+			if (!this.box) return null;
+			const { x1, y1, x2, y2 } = this.box;
+			return { left: Math.min(x1, x2) + 'px', top: Math.min(y1, y2) + 'px', width: Math.abs(x2 - x1) + 'px', height: Math.abs(y2 - y1) + 'px' };
+		},
+		ticks() {
+			const minor = TICK_STEPS.find(s => s * this.pps >= 8) || 10;
+			const major = TICK_STEPS.find(s => s * this.pps >= 60) || 10;
+			const ticks = [];
+			const count = Math.ceil(this.duration / minor);
+			for (let i = 0; i <= count; i++) {
+				const t = i * minor;
+				const isMajor = Math.abs(t / major - Math.round(t / major)) < 1e-6;
+				ticks.push({ time: t, major: isMajor, label: isMajor ? Math.round(t * 1000) / 1000 + 's' : '' });
+			}
+			return ticks;
+		},
+	},
+	watch: {
+		// Ao selecionar um bone, a timeline rola até ele
+		selectedBone(uuid) {
+			if (uuid) this.$nextTick(() => this.scrollToBone(uuid));
+		},
+	},
+	mounted() {
+		this.resizeObserver = new ResizeObserver(() => {
+			requestAnimationFrame(() => { if (this.$refs.scroller) this.viewWidth = this.$refs.scroller.clientWidth; });
+		});
+		this.resizeObserver.observe(this.$refs.scroller);
+	},
+	beforeDestroy() {
+		this.resizeObserver.disconnect();
+	},
+	methods: {
+		rowChannels(row) {
+			return row.channels || CHANNELS;
+		},
+		chClass(ch) {
+			return channelClass(ch);
+		},
+		keyframesOf(row, channel) {
+			return row.animator ? row.animator.keyframes.filter(kf => kf.channel === channel) : [];
+		},
+		timeFromEvent(e, rect) {
+			return Math.max(0, (e.clientX - rect.left - PAD) / this.pps);
+		},
+		// Ponteiro do onion skin (triângulo branco na régua)
+		startOnionDrag(e) {
+			if (e.button !== 0) return;
+			const rect = e.currentTarget.parentElement.getBoundingClientRect();
+			const move = (ev) => this.$emit('onion', this.timeFromEvent(ev, rect));
+			const up = () => {
+				window.removeEventListener('mousemove', move);
+				window.removeEventListener('mouseup', up);
+			};
+			window.addEventListener('mousemove', move);
+			window.addEventListener('mouseup', up);
+		},
+		// Marcador laranja: arrastar muda a duração da animação
+		startLengthDrag(e) {
+			if (e.button !== 0) return;
+			const rect = e.currentTarget.parentElement.getBoundingClientRect();
+			this.$emit('length-start');
+			const move = (ev) => this.$emit('set-length', this.timeFromEvent(ev, rect));
+			const up = () => {
+				window.removeEventListener('mousemove', move);
+				window.removeEventListener('mouseup', up);
+			};
+			window.addEventListener('mousemove', move);
+			window.addEventListener('mouseup', up);
+		},
+		startScrub(e) {
+			if (e.button !== 0) return;
+			const rect = e.currentTarget.getBoundingClientRect();
+			// Ctrl: ignora o snapping de fps (tempo livre entre quadros)
+			this.$emit('seek', this.timeFromEvent(e, rect), e.ctrlKey);
+			if (!e.ctrlKey && !e.shiftKey) this.$emit('select-keyframe', null, false);
+			const move = (ev) => this.$emit('seek', this.timeFromEvent(ev, rect), ev.ctrlKey);
+			const up = () => {
+				window.removeEventListener('mousemove', move);
+				window.removeEventListener('mouseup', up);
+			};
+			window.addEventListener('mousemove', move);
+			window.addEventListener('mouseup', up);
+		},
+		scrollToBone(uuid) {
+			const scroller = this.$refs.scroller;
+			const row = scroller && scroller.querySelector('[data-bone="' + uuid + '"]');
+			if (!row) return;
+			const top = row.offsetTop - 24; // altura da régua fixa
+			const bottom = row.offsetTop + 22 * 4;
+			if (top < scroller.scrollTop) scroller.scrollTop = top;
+			else if (bottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = Math.max(0, bottom - scroller.clientHeight);
+		},
+		// Arrastar numa área vazia das trilhas desenha uma caixa de seleção; um clique simples move o ponteiro
+		startBox(e) {
+			if (e.button !== 0) return;
+			const content = this.$refs.content;
+			const crect = content.getBoundingClientRect();
+			const trackRect = e.currentTarget.getBoundingClientRect();
+			const additive = e.ctrlKey || e.shiftKey || e.metaKey;
+			const start = [e.clientX - crect.left, e.clientY - crect.top];
+			let moved = false;
+			const move = (ev) => {
+				const r = this.$refs.content.getBoundingClientRect();
+				const p = [ev.clientX - r.left, ev.clientY - r.top];
+				if (!moved && Math.hypot(p[0] - start[0], p[1] - start[1]) < 4) return;
+				moved = true;
+				this.box = { x1: start[0], y1: start[1], x2: p[0], y2: p[1] };
+				const minX = Math.min(ev.clientX, start[0] + r.left), maxX = Math.max(ev.clientX, start[0] + r.left);
+				const minY = Math.min(ev.clientY, start[1] + r.top), maxY = Math.max(ev.clientY, start[1] + r.top);
+				const ids = [];
+				this.$refs.content.querySelectorAll('.kf').forEach(el => {
+					const k = el.getBoundingClientRect();
+					const cx = k.left + k.width / 2, cy = k.top + k.height / 2;
+					if (cx >= minX && cx <= maxX && cy >= minY && cy <= maxY) ids.push(el.dataset.uuid);
+				});
+				this.$emit('box-select', ids, additive);
+			};
+			const up = () => {
+				window.removeEventListener('mousemove', move);
+				window.removeEventListener('mouseup', up);
+				this.box = null;
+				if (!moved) {
+					this.$emit('seek', this.timeFromEvent(e, trackRect), e.ctrlKey);
+					if (!additive) this.$emit('select-keyframe', null, false);
+				} else {
+					this.$emit('box-end');
+				}
+			};
+			window.addEventListener('mousemove', move);
+			window.addEventListener('mouseup', up);
+		},
+		startKeyframeDrag(e, row, kf) {
+			if (e.button !== 0) return;
+			// Shift + clique: adiciona/remove da seleção
+			if (e.shiftKey) {
+				this.$emit('select-keyframe', kf.uuid, true);
+				return;
+			}
+			// Ctrl: clique soma/remove da seleção; Ctrl + arrastar estica/encolhe os keyframes selecionados
+			if (e.ctrlKey || e.metaKey) {
+				const startX = e.clientX;
+				let scaling = false;
+				const move = (ev) => {
+					const dx = ev.clientX - startX;
+					if (!scaling && Math.abs(dx) < 3) return;
+					if (!scaling) {
+						scaling = true;
+						if (!this.selectedSet.has(kf.uuid)) this.$emit('select-keyframe', kf.uuid, true);
+						this.$emit('drag-start');
+					}
+					this.$emit('scale-keyframes', dx / this.pps, kf);
+				};
+				const up = () => {
+					window.removeEventListener('mousemove', move);
+					window.removeEventListener('mouseup', up);
+					if (scaling) this.$emit('drag-end');
+					else this.$emit('select-keyframe', kf.uuid, true);
+				};
+				window.addEventListener('mousemove', move);
+				window.addEventListener('mouseup', up);
+				return;
+			}
+			if (!this.selectedSet.has(kf.uuid)) this.$emit('select-keyframe', kf.uuid, false);
+			this.$emit('select-bone', row.target);
+			this.$emit('seek', kf.time);
+			const startX = e.clientX;
+			let dragging = false;
+			const move = (ev) => {
+				const dx = ev.clientX - startX;
+				if (!dragging && Math.abs(dx) < 3) return;
+				if (!dragging) { dragging = true; this.$emit('drag-start'); }
+				this.$emit('drag-keyframes', dx / this.pps, kf);
+			};
+			const up = () => {
+				window.removeEventListener('mousemove', move);
+				window.removeEventListener('mouseup', up);
+				if (dragging) this.$emit('drag-end');
+			};
+			window.addEventListener('mousemove', move);
+			window.addEventListener('mouseup', up);
+		},
+		// Marcador: arrastar move; duplo clique renomeia/exclui
+		startMarkerDrag(e, m) {
+			if (e.button !== 0) return;
+			const rect = e.currentTarget.parentElement.getBoundingClientRect();
+			let started = false;
+			const sx = e.clientX;
+			const move = (ev) => {
+				if (!started && Math.abs(ev.clientX - sx) < 3) return;
+				this.$emit('marker-move', m.id, this.timeFromEvent(ev, rect), !started);
+				started = true;
+			};
+			const up = () => {
+				window.removeEventListener('mousemove', move);
+				window.removeEventListener('mouseup', up);
+				if (!started) this.$emit('seek', m.time);
+			};
+			window.addEventListener('mousemove', move);
+			window.addEventListener('mouseup', up);
+		},
+		onWheel(e) {
+			if (!e.ctrlKey) return;
+			e.preventDefault();
+			const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+			this.pps = Math.min(2000, Math.max(20, this.pps * factor));
+		},
+	},
+	template: `
+	<div class="timeline-tracks" ref="scroller" @wheel="onWheel">
+		<div class="tl-content" ref="content" :style="{ width: (nameWidth + trackWidth) + 'px' }">
+			<div class="tl-row tl-ruler">
+				<div class="tl-name tl-corner">{{ animation ? animation.name : 'Nenhuma animação' }}</div>
+				<div class="tl-track" @mousedown="startScrub">
+					<div v-for="tick in ticks" :key="tick.time" class="tick" :class="{ major: tick.major }" :style="{ left: pad + tick.time * pps + 'px' }">
+						<span v-if="tick.label">{{ tick.label }}</span>
+					</div>
+					<div v-if="onionTime !== null && onionTime !== undefined" class="tl-onion" :style="{ left: pad + onionTime * pps + 'px' }"
+						title="Onion skin: arraste para escolher o momento mostrado em contorno" @mousedown.stop="startOnionDrag"></div>
+					<div v-if="previewRange" class="tl-range-bar" :style="{ left: pad + previewRange.start * pps + 'px', width: (previewRange.end - previewRange.start) * pps + 'px' }" title="Intervalo de preview (Alt+P limpa)"></div>
+					<div v-for="m in markers || []" :key="m.id" class="tl-marker" :style="{ left: pad + m.time * pps + 'px' }" :title="m.name + ' · ' + m.time.toFixed(2) + 's (arraste para mover, duplo clique para renomear)'"
+						@mousedown.stop="startMarkerDrag($event, m)" @dblclick.stop="$emit('marker-edit', m.id)"><span>{{ m.name }}</span></div>
+					<div v-if="animation && animation.length" class="tl-end" :style="{ left: pad + animation.length * pps + 'px' }" title="Fim da animação: arraste para mudar a duração (não passa para antes do último keyframe)" @mousedown.stop="startLengthDrag"></div>
+				</div>
+			</div>
+			<template v-for="row in rows">
+				<div class="tl-row tl-bone" :class="{ ['mod-' + row.modType]: row.modifier, selected: row.target === selectedBone, 'multi-selected': row.target !== selectedBone && selectedBones.includes(row.target) }" :key="row.target" :data-bone="row.target">
+					<div class="tl-name" @click="$emit('select-bone', row.target, $event)">
+						<span class="tl-bone-name" :class="{ 'tl-mod-name': row.modifier }">{{ row.name }}</span>
+						<span class="tl-actions"><span v-if="!row.modifier" class="tl-pin" :class="{ on: pinned && pinned.includes(row.target) }" :title="pinned && pinned.includes(row.target) ? 'Soltar do topo' : 'Fixar no topo da timeline'" @click.stop="$emit('pin-bone', row.target)">★</span><span class="tl-hide" title="Esconder da timeline" @click.stop="$emit('hide-bone', row.target)">×</span></span>
+					</div>
+					<div class="tl-track" @mousedown="startBox"></div>
+				</div>
+				<div v-for="ch in rowChannels(row)" class="tl-row tl-channel" :class="row.modifier ? 'mod-' + row.modType : ''" :key="row.target + ch">
+					<div class="tl-name sub" :class="chClass(ch)" @click="$emit('select-bone', row.target, $event)" :title="ch === 'adjust' ? 'Rotação somada por cima do modificador (física/IK). Gire o bone com o gizmo para criar.' : ''">{{ labels[ch] }}</div>
+					<div class="tl-track" @mousedown="startBox">
+						<div v-for="kf in keyframesOf(row, ch)" :key="kf.uuid" :data-uuid="kf.uuid" class="kf" :class="[chClass(ch), kf.interpolation, { selected: selectedSet.has(kf.uuid) }]"
+							:style="{ left: pad + kf.time * pps + 'px' }" :title="kf.time.toFixed(3) + 's'"
+							@mousedown.stop="startKeyframeDrag($event, row, kf)"></div>
+					</div>
+				</div>
+			</template>
+			<p class="tl-empty" v-if="!rows.length">{{ animation ? 'Selecione um bone e use o gizmo ou Q para criar keyframes.' : 'Crie uma animação ou selecione um bone e pressione Q.' }}</p>
+			<div class="tl-box" v-if="box" :style="boxStyle"></div>
+			<template v-if="previewRange">
+				<div class="tl-range-out" :style="{ left: nameWidth + 'px', width: pad + previewRange.start * pps + 'px' }"></div>
+				<div class="tl-range-out" :style="{ left: (nameWidth + pad + previewRange.end * pps) + 'px', right: 0 }"></div>
+			</template>
+			<div v-for="m in markers || []" :key="'ml' + m.id" class="tl-marker-line" :style="{ left: (nameWidth + pad + m.time * pps) + 'px' }"></div>
+			<div class="tl-playhead" :style="{ left: (nameWidth + pad + time * pps) + 'px' }"></div>
+		</div>
+	</div>`,
+};
