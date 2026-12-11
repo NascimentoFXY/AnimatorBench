@@ -1729,6 +1729,7 @@ new Vue({
 		// ---------- Atualização automática ----------
 		async loadUpdateInfo() {
 			if (!bridge.updateInfo) return;
+			if (bridge.updateHealthy) bridge.updateHealthy();
 			this.updateInfo = await bridge.updateInfo();
 			if (bridge.on) bridge.on('update:status', (info) => this.onUpdateStatus(info));
 		},

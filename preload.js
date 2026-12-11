@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('animatorbench', {
 	pickModel: () => ipcRenderer.invoke('dialog:pick-model'),
 	libraryLoad: () => ipcRenderer.invoke('library:load'),
 	updateInfo: () => ipcRenderer.invoke('update:info'),
+	updateHealthy: () => ipcRenderer.invoke('update:healthy'),
 	updateCheck: () => ipcRenderer.invoke('update:check'),
 	updateSetEnabled: (on) => ipcRenderer.invoke('update:set-enabled', on),
 	pickFolder: (title) => ipcRenderer.invoke('dialog:pick-folder', title),

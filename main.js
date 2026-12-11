@@ -59,7 +59,6 @@ function createWindow() {
 	}
 	mainWindow.loadFile(path.join(__dirname, 'index.html'));
 	mainWindow.webContents.on('did-finish-load', () => {
-		updater.markHealthy();
 		if (pendingFile) {
 			sendOpenFile(pendingFile);
 			pendingFile = null;
@@ -440,6 +439,8 @@ ipcMain.handle('style:open-skill', () => {
 
 // ---------- Atualização automática (branch main do GitHub; aplicada ao fechar) ----------
 ipcMain.handle('update:info', () => updater.info());
+// A interface montou sem erro: a versão em uso é boa (o bootstrap continua usando)
+ipcMain.handle('update:healthy', () => { updater.markHealthy(); return true; });
 ipcMain.handle('update:check', () => updater.check(true));
 ipcMain.handle('update:set-enabled', (event, on) => updater.setEnabled(on));
 
