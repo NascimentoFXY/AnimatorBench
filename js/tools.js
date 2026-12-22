@@ -1272,7 +1272,7 @@ Object.assign(toolMethods, {
 	askTransition() {
 		const anims = this.project && this.project.animations;
 		if (!anims || anims.length < 2) { this.flash('São precisas 2 animações para ver a transição.'); return; }
-		const opts = anims.map((a, i) => [i, a.name]);
+		const opts = anims.map((a, i) => [i, this.animLabel(a)]);
 		const a = Math.max(0, this.activeAnimation), b = a === 0 ? 1 : 0;
 		this.openToolDialog({
 			title: 'Prévia de transição',
@@ -1326,7 +1326,7 @@ Object.assign(toolMethods, {
 			v.modelRoot.updateMatrixWorld(true);
 		} else if (w >= 1) pose(tr.pb, tr.b, tr.t - tr.hold);
 		tr.w = w;
-		this.transitionInfo = (w <= 0 ? tr.a.name : w >= 1 ? tr.b.name : 'misturando ' + Math.round(w * 100) + '%') + ' · ' + tr.t.toFixed(2) + 's';
+		this.transitionInfo = (w <= 0 ? this.animLabel(tr.a) : w >= 1 ? this.animLabel(tr.b) : 'misturando ' + Math.round(w * 100) + '%') + ' · ' + tr.t.toFixed(2) + 's';
 	},
 
 	// Arquivo aberto alterado no disco

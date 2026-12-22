@@ -563,6 +563,16 @@ new Vue({
 		boneNames() {
 			return Object.fromEntries(this.boneList.map(b => [b.uuid, b.name]));
 		},
+		// Começo igual em todas as animações, até o último ponto (ou dois-pontos): some na interface, como no Blockbench
+		animationPrefix() {
+			const names = ((this.project && this.project.animations) || []).map(a => String(a.name || ''));
+			if (!names.length) return '';
+			let prefix = (names[0].match(/^.*[.:](?=.)/) || [''])[0];
+			while (prefix && !names.every(n => n.startsWith(prefix) && n.length > prefix.length)) {
+				prefix = (prefix.slice(0, -1).match(/^.*[.:]/) || [''])[0];
+			}
+			return prefix;
+		},
 		animation() {
 			return this.project && this.activeAnimation >= 0 ? this.project.animations[this.activeAnimation] || null : null;
 		},
@@ -833,6 +843,11 @@ new Vue({
 		});
 	},
 	methods: {
+		// Nome curto para listas; o completo continua no campo Nome e nas dicas
+		animLabel(anim) {
+			const name = String((anim && anim.name) || '');
+			return name.startsWith(this.animationPrefix) ? name.slice(this.animationPrefix.length) : name;
+		},
 		...toolMethods,
 		// ---------------- Atalhos ----------------
 		combo(id) {

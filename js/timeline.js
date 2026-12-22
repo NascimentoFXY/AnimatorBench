@@ -13,7 +13,7 @@ const TICK_STEPS = [1 / 24, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10];
 export default {
 	name: 'timeline-panel',
 	// rows: [{ target, name, animator, channels }] (channels: canais com keyframes, mostrados na trilha)
-	props: ['animation', 'rows', 'time', 'selectedBone', 'selectedBones', 'selectedKeyframes', 'onionTime', 'markers', 'previewRange', 'pinned'],
+	props: ['animation', 'label', 'rows', 'time', 'selectedBone', 'selectedBones', 'selectedKeyframes', 'onionTime', 'markers', 'previewRange', 'pinned'],
 	data: () => ({
 		pps: 160, // pixels por segundo
 		viewWidth: 800,
@@ -252,7 +252,7 @@ export default {
 	<div class="timeline-tracks" ref="scroller" @wheel="onWheel">
 		<div class="tl-content" ref="content" :style="{ width: (nameWidth + trackWidth) + 'px' }">
 			<div class="tl-row tl-ruler">
-				<div class="tl-name tl-corner">{{ animation ? animation.name : 'Nenhuma animação' }}</div>
+				<div class="tl-name tl-corner" :title="animation && animation.name">{{ animation ? label || animation.name : 'Nenhuma animação' }}</div>
 				<div class="tl-track" @mousedown="startScrub">
 					<div v-for="tick in ticks" :key="tick.time" class="tick" :class="{ major: tick.major }" :style="{ left: pad + tick.time * pps + 'px' }">
 						<span v-if="tick.label">{{ tick.label }}</span>

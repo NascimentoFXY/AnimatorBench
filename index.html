@@ -163,7 +163,7 @@
 				<transition name="notice-fade"><div class="notice" v-if="notice" :key="noticeId">{{ notice }}</div></transition>
 				<div class="view-badges" v-if="project"><span v-if="ortho" class="badge" @click="toggleOrtho" title="Numpad5 alterna">Ortográfica</span><span v-if="showMotionPath" class="badge path" @click="toggleMotionPath">Caminho de movimento</span></div>
 			</div>
-			<div class="grab-hint transition-hint" v-if="transition"><b>Transição: {{ transition.a.name }} → {{ transition.b.name }} (blend {{ transition.blend }}s)</b><span>{{ transitionInfo }} · Esc ou Espaço para parar</span></div>
+			<div class="grab-hint transition-hint" v-if="transition"><b>Transição: {{ animLabel(transition.a) }} → {{ animLabel(transition.b) }} (blend {{ transition.blend }}s)</b><span>{{ transitionInfo }} · Esc ou Espaço para parar</span></div>
 			<div class="disk-banners" v-if="fileChanged || recoveryOffer">
 			<div class="disk-banner" v-if="fileChanged">
 				<span><b>{{ fileChanged.name }}</b> foi alterado fora do AnimatorBench.<template v-if="fileChanged.dirty"> As alterações não salvas daqui se perdem em "Recarregar tudo".</template></span>
@@ -276,7 +276,7 @@
 					:markers="markers" :preview-range="animation && animation.previewRange" @seek="seek" @select-keyframe="selectKeyframe" @select-bone="selectBone"
 					@box-select="boxSelectKeyframes" @box-end="boxBase = null" @drag-start="onKeyframeDragStart" @drag-keyframes="onKeyframeDrag" @drag-end="onKeyframeDragEnd"
 					@changed="refreshPose" @edit-start="pushUndo" @edit-end="dropEmptyUndo(); refreshPose()"></graph-panel>
-				<timeline-panel v-else :animation="animation" :markers="markers" :preview-range="animation && animation.previewRange" :pinned="pinnedBones" @pin-bone="togglePin"
+				<timeline-panel v-else :animation="animation" :label="animLabel(animation)" :markers="markers" :preview-range="animation && animation.previewRange" :pinned="pinnedBones" @pin-bone="togglePin"
 					@marker-move="moveMarker" @marker-edit="renameMarker" :rows="timelineRows" :time="time" :selected-bone="selectedBone" :selected-bones="selectedBones"
 					:selected-keyframes="selectedKeyframes" @seek="seek" @select-keyframe="selectKeyframe" @select-bone="selectBone"
 					:onion-time="onionEnabled ? onionTime : null" @onion="setOnionTime"
@@ -301,7 +301,7 @@
 						<ul class="anim-list" v-if="project && project.animations.length">
 							<li v-for="(anim, i) in project.animations" :key="anim.uuid" :class="{ selected: activeAnimation === i }"
 								@click="selectAnimation(i)">
-								<span class="node-name"><span v-if="anim.additiveOf" class="layer-tag" title="Camada de ajuste: soma por cima da base">＋</span>{{ anim.name }}</span>
+								<span class="node-name" :title="anim.name"><span v-if="anim.additiveOf" class="layer-tag" title="Camada de ajuste: soma por cima da base">＋</span>{{ animLabel(anim) }}</span>
 								<small>{{ anim.length }}s · {{ anim.loop }}</small>
 								<button class="anim-play" :class="{ on: activeAnimation === i ? playing : isLayerPlaying(anim), active: activeAnimation === i }" @click.stop="toggleLayer(anim)"
 									:title="activeAnimation === i ? (playing ? 'Pausar' : 'Reproduzir') : (isLayerPlaying(anim) ? 'Parar de tocar junto' : 'Tocar junto com a animação ativa (as duas se somam)')">
@@ -529,7 +529,7 @@
 								<option value="bone">Copiar para outro bone ({{ combo('copy') }})</option>
 								<template v-if="project.animations.length > 1">
 									<option value="all">Todas as outras animações</option>
-									<option v-for="(a, i) in project.animations" v-if="i !== activeAnimation" :key="a.uuid" :value="i">{{ a.name }}</option>
+									<option v-for="(a, i) in project.animations" v-if="i !== activeAnimation" :key="a.uuid" :value="i">{{ animLabel(a) }}</option>
 								</template>
 							</select>
 							<button class="tool icon small" @click="removeModifier(mod)" title="Remover modificador">×</button>
@@ -960,7 +960,7 @@
 				<label class="tool-field select"><span>Copiar de</span>
 					<select v-model="newAnimDialog.from" @change="newAnimSelectAll(true)">
 						<option value="">(nenhuma: começar sem modificadores)</option>
-						<option v-for="a in project.animations" :key="a.uuid" :value="a.uuid">{{ a.name }} ({{ (a.modifiers || []).length }})</option>
+						<option v-for="a in project.animations" :key="a.uuid" :value="a.uuid">{{ animLabel(a) }} ({{ (a.modifiers || []).length }})</option>
 					</select>
 				</label>
 				<template v-if="newAnimSourceMods.length">
