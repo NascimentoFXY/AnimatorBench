@@ -115,7 +115,14 @@
 	<main class="workspace">
 		<aside class="panel left" :style="{ width: panelSizes.left + 'px' }">
 			<section class="panel-section grow">
-				<h3>Outliner</h3>
+				<h3 class="with-actions">Outliner
+					<span class="actions" v-if="project && project.outliner.some(n => n.kind === 'group')">
+						<button class="mini" @click="runAction('expand_groups')" title="Expandir todos os grupos">▾</button>
+						<button class="mini" @click="runAction('collapse_groups')" title="Recolher todos os grupos">▸</button>
+						<button class="mini" @click="runAction('show_groups')" title="Mostrar todos os grupos">●</button>
+						<button class="mini" @click="runAction('hide_groups')" title="Esconder todos os grupos">○</button>
+					</span>
+				</h3>
 				<div class="scroll">
 					<ul class="outliner" v-if="project && project.outliner.length">
 						<outliner-node v-for="node in project.outliner" :key="node.uuid" :node="node" :depth="0"

@@ -54,8 +54,9 @@ Vue.component('graph-panel', GraphPanel);
 Vue.component('outliner-node', {
 	name: 'outliner-node',
 	props: ['node', 'depth', 'selected', 'selection'],
-	data: () => ({ open: true }),
 	computed: {
+		// Guardado no próprio nó: recolher/expandir todos funciona e o estado sobrevive à troca de aba
+		open() { return this.node.open !== false; },
 		icon() {
 			return { group: 'folder', cube: 'cube', mesh: 'mesh' }[this.node.kind] || 'cube';
 		},
@@ -65,7 +66,7 @@ Vue.component('outliner-node', {
 			<div class="outliner-row" :class="{ selected: selected === node.uuid, 'multi-selected': selected !== node.uuid && selection && selection.includes(node.uuid), hidden: !node.visible }"
 				:style="{ paddingLeft: (6 + depth * 14) + 'px' }"
 				@click="$emit('select', node.uuid, $event)">
-				<span class="twisty" v-if="node.kind === 'group'" @click.stop="open = !open">{{ open ? '▾' : '▸' }}</span>
+				<span class="twisty" v-if="node.kind === 'group'" @click.stop="$set(node, 'open', !open)">{{ open ? '▾' : '▸' }}</span>
 				<span class="twisty" v-else></span>
 				<span class="node-icon" :class="'icon-' + icon"></span>
 				<span class="node-name">{{ node.name }}</span>
@@ -632,6 +633,7 @@ new Vue({
 			const item = (action, label, enabled = true) => ({ action, label: label || (ACTIONS.find(a => a.id === action) || {}).label, enabled });
 			const sep = { separator: true };
 			const hasProject = !!this.project;
+			const hasGroups = hasProject && this.project.outliner.some(n => n.kind === 'group');
 			return [
 				{ id: 'file', label: 'Arquivo', items: [
 					item('new_tab'), item('open_model', 'Abrir modelo…'), item('close_tab'), sep,
@@ -683,6 +685,7 @@ new Vue({
 				] },
 				{ id: 'view', label: 'Visualizar', items: [
 					item('frame_model', null, hasProject), item('frame_selected', null, this.selection.length > 0), item('center_selected', null, hasProject), item('toggle_grid'), item('toggle_hitboxes', this.showHitboxes ? 'Esconder hitboxes' : 'Mostrar hitboxes', hasProject), item('toggle_controls', this.showControls ? 'Esconder controles' : 'Mostrar controles', hasProject), sep,
+					item('expand_groups', 'Expandir todos os grupos', hasGroups), item('collapse_groups', 'Recolher todos os grupos', hasGroups), item('show_groups', 'Mostrar todos os grupos', hasGroups), item('hide_groups', 'Esconder todos os grupos', hasGroups), sep,
 					item('view_front'), item('view_back'), item('view_right'), item('view_left'), item('view_top'), item('view_bottom'), item('toggle_ortho', this.ortho ? 'Vista em perspectiva' : 'Vista ortográfica'), sep,
 					item('toggle_motion_path', this.showMotionPath ? 'Esconder caminho de movimento' : 'Caminho de movimento', hasProject), item('toggle_limit_fans', this.showLimitFans ? 'Esconder limites de rotação' : 'Mostrar limites de rotação', hasProject), item('load_reference', this.reference ? 'Trocar referência…' : 'Imagem / vídeo de referência…', hasProject), sep,
 					item('fullscreen'), item('devtools'),
@@ -916,6 +919,10 @@ new Vue({
 				timeline_show_all: () => this.timelineShowAll(),
 				timeline_hide_all: () => this.timelineHideAll(),
 				frame_model: () => viewport.frameModel(),
+				expand_groups: () => this.setGroupsOpen(true),
+				collapse_groups: () => this.setGroupsOpen(false),
+				show_groups: () => this.setGroupsVisible(true),
+				hide_groups: () => this.setGroupsVisible(false),
 				toggle_grid: () => this.toggleGrid(),
 				toggle_hitboxes: () => { this.showHitboxes = !this.showHitboxes; },
 				toggle_controls: () => { this.showControls = !this.showControls; },
@@ -1616,9 +1623,32 @@ new Vue({
 				this.updateUndoState();
 			}
 		},
+		setVisible(node, visible) {
+			node.visible = visible;
+			viewport.setNodeVisible(node.uuid, visible);
+		},
 		toggleVisibility(node) {
-			node.visible = !node.visible;
-			viewport.setNodeVisible(node.uuid, node.visible);
+			this.setVisible(node, !node.visible);
+			if (!node.visible) return;
+			// Mostrar um grupo com tudo dentro escondido, ou dentro de um pai escondido (ex.: depois de
+			// "esconder todos"): sem isto ele continuaria invisível
+			const inner = this.groupNodes(node.children || []);
+			if (inner.length && inner.every(g => !g.visible)) inner.forEach(g => this.setVisible(g, true));
+			for (let id = parentGroupOf.get(node.uuid); id; id = parentGroupOf.get(id)) {
+				const parent = this.findNode(id);
+				if (parent && !parent.visible) this.setVisible(parent, true);
+			}
+		},
+		// Todos os grupos da hierarquia (ou de um trecho dela), do pai para os filhos
+		groupNodes(nodes = this.project ? this.project.outliner : []) {
+			return nodes.flatMap(n => n.kind === 'group' ? [n, ...this.groupNodes(n.children)] : []);
+		},
+		setGroupsOpen(open) {
+			this.groupNodes().forEach(g => this.$set(g, 'open', open));
+		},
+		// Só os grupos: cubos escondidos um a um continuam como estavam
+		setGroupsVisible(visible) {
+			this.groupNodes().forEach(g => this.setVisible(g, visible));
 		},
 		toggleGrid() {
 			this.showGrid = !this.showGrid;

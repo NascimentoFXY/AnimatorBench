@@ -12,6 +12,7 @@ Usa as mesmas tecnologias do Blockbench: **Electron**, **three.js** e **Vue 2**.
 - Abre modelos **Java Block/Item (.json)**, resolvendo `parent` e texturas quando o arquivo está dentro de um resource pack (`assets/<ns>/models/...`)
 - Viewport 3D com órbita/pan/zoom, grade, seleção por clique
 - Outliner com hierarquia e visibilidade, lista de texturas, propriedades do elemento
+- **Grupos da hierarquia:** os botões no topo do Outliner (também no menu Visualizar e na paleta F3) expandem ▾ ou recolhem ▸ todos os grupos e mostram ● ou escondem ○ todos os grupos no viewport. Cubos escondidos um a um continuam como estavam. Mostrar um grupo dentro de um pai escondido mostra o pai também
 - Reprodução de animações de bones (rotação, posição, escala; linear, step, catmull-rom)
 - Abrir via menu (Ctrl+O), arrastar e soltar, ou pela linha de comando / associação de arquivo
 - **Salvar** (Ctrl+S), **Salvar como** (Ctrl+Shift+S) e **Exportar .bbmodel** (Ctrl+E):
