@@ -312,9 +312,26 @@ export class Viewport {
 		this.gizmo.addEventListener('dragging-changed', (e) => {
 			this.controls.enabled = !e.value;
 		});
-		this.gizmo.addEventListener('mouseDown', () => { if (this.onGizmoPrepare) this.onGizmoPrepare(); if (this.onGizmoStart) this.onGizmoStart(); });
+		this.gizmo.addEventListener('mouseDown', () => {
+			// Escala: o arraste parte de 1, então obj.scale vira o fator do arraste (o app aplica sobre a
+			// escala de cada bone; sem isto, um bone em escala 0 nunca voltaria a crescer)
+			if (this.gizmo.getMode() === 'scale') {
+				this.gizmo._scaleStart.set(1, 1, 1);
+				this.scaleFrom = this.lastPointer;
+			}
+			if (this.onGizmoPrepare) this.onGizmoPrepare(); if (this.onGizmoStart) this.onGizmoStart();
+		});
 		this.gizmo.addEventListener('mouseUp', () => this.onGizmoEnd && this.onGizmoEnd());
 		this.gizmo.addEventListener('objectChange', () => {
+			if (this.gizmo.object && this.gizmo.getMode() === 'scale') {
+				this.scaleDragged = true;
+				// Cubo do centro: 100 px para a direita ou para cima = +1×. O padrão do TransformControls divide
+				// pela distância do clique ao centro (quase zero ali), e a escala disparava
+				if (this.gizmo.axis === 'XYZ' && this.scaleFrom) {
+					const [x, y] = this.lastPointer, [x0, y0] = this.scaleFrom;
+					this.gizmo.object.scale.setScalar(Math.max(0, 1 + (x - x0 - (y - y0)) / 100));
+				}
+			}
 			if (this.gizmo.object && this.onGizmoChange) this.onGizmoChange(this.gizmo.object, this.gizmo.getMode());
 		});
 		this.setupCircularRotation();
@@ -1300,13 +1317,15 @@ export class Viewport {
 		el.addEventListener('pointerdown', e => {
 			// Clique sem arrastar seleciona, mesmo em cima do gizmo (arrastar move/gira)
 			down = [e.clientX, e.clientY];
+			this.scaleDragged = false;
 		});
 		el.addEventListener('pointermove', e => { this.lastPointer = [e.clientX, e.clientY]; });
 		el.addEventListener('pointerup', e => {
 			if (!down || e.button !== 0) return;
 			const moved = Math.hypot(e.clientX - down[0], e.clientY - down[1]);
 			down = null;
-			if (moved > 4 || this.gizmo.dragging) return;
+			// Na escala, um arraste curto já redimensionou: não é clique de seleção
+			if (moved > 4 || this.gizmo.dragging || this.scaleDragged) return;
 			const uuid = this.pick(e.clientX, e.clientY);
 			if (this.onSelect) this.onSelect(uuid, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
 		});

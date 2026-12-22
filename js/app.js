@@ -541,6 +541,10 @@ new Vue({
 				(SIM_TYPES.has(m.type) && this.physicsChainIds(m).includes(this.selectedBone)));
 		},
 		// Modificador dono do alvo/pole selecionado
+		// Canal que a ferramenta ativa grava (alvos e poles não têm escala)
+		toolChannel() {
+			return this.tool === 'translate' || (this.tool === 'scale' && this.selectedLocator) ? 'position' : this.tool === 'scale' ? 'scale' : 'rotation';
+		},
 		selectedLocator() {
 			return this.modifiers.find(m => m.target === this.selected || (m.poleTarget && m.poleTarget === this.selected)) || null;
 		},
@@ -654,7 +658,7 @@ new Vue({
 					item('paste_world_pose_range', 'Colar pose absoluta nos quadros dos keyframes selecionados', this.hasWorldPose && this.selectedKeyframes.length > 1),
 				] },
 				{ id: 'tools', label: 'Ferramentas', items: [
-					item('tool_move', 'Mover'), item('tool_rotate', 'Girar'), sep,
+					item('tool_move', 'Mover'), item('tool_rotate', 'Girar'), item('tool_scale', 'Redimensionar'), sep,
 					item('grab', null, !!this.selectedBone),
 					item('toggle_space', this.space === 'local' ? 'Usar eixos globais' : 'Usar eixos locais'),
 					item('select_parent', null, !!this.selectedBone),
@@ -896,6 +900,7 @@ new Vue({
 				deselect: () => { this.selectedKeyframes = []; this.select(null); },
 				tool_move: () => { this.setTool('translate'); this.space = 'local'; },
 				tool_rotate: () => { this.setTool('rotate'); this.space = 'local'; },
+				tool_scale: () => this.setTool('scale'), // a escala é sempre nos eixos do próprio bone
 				tool_move_global: () => { this.setTool('translate'); this.space = 'world'; },
 				tool_rotate_global: () => { this.setTool('rotate'); this.space = 'world'; },
 				flip_x: () => this.flipKeyframes('x'),
@@ -909,7 +914,7 @@ new Vue({
 				mirror_ik_target: () => this.mirrorSelectedIKTarget(false),
 				mirror_ik_target_all: () => this.mirrorSelectedIKTarget(true),
 				select_parent: () => this.selectParent(null),
-				add_keyframe: () => this.addKeyframes([this.tool === 'translate' ? 'position' : 'rotation']),
+				add_keyframe: () => this.addKeyframes([this.toolChannel]),
 				add_keyframe_column: () => this.addKeyframeColumn(),
 				select_keyframe_column: () => this.selectKeyframeColumn(),
 				delete_keyframes: () => this.deleteKeyframes(),
@@ -3810,7 +3815,7 @@ new Vue({
 		},
 		onGizmoStart() {
 			this.playing = false;
-			this.pushUndo((viewport.gizmo.mode === 'translate' ? 'Mover ' : viewport.gizmo.mode === 'scale' ? 'Escalar ' : 'Girar ') + (this.boneNames[this.selectedBone] || 'objeto'));
+			this.pushUndo((viewport.gizmo.mode === 'translate' ? 'Mover ' : viewport.gizmo.mode === 'scale' ? 'Redimensionar ' : 'Girar ') + (this.boneNames[this.selectedBone] || 'objeto'));
 			this.freezeModifiers();
 			// Guarda a pose inicial de todos os bones selecionados (para aplicar o mesmo ajuste neles)
 			this.lastGizmoRotation = null;
@@ -3823,7 +3828,7 @@ new Vue({
 			this.multiNotified = false;
 			this.gizmoStartValues = new Map(this.selectedBones.map(bone => {
 				const obj = viewport.objectsByUuid.get(bone);
-				return [bone, { rotation: this.poseValues(obj, 'rotation'), position: this.poseValues(obj, 'position'), local: obj.position.clone() }];
+				return [bone, { rotation: this.poseValues(obj, 'rotation'), position: this.poseValues(obj, 'position'), scale: this.poseValues(obj, 'scale'), local: obj.position.clone() }];
 			}));
 			// Bones finais de IK: guardam a posição de início deles e do alvo (mover o bone = mover o alvo)
 			viewport.modelRoot.updateMatrixWorld(true);
@@ -4005,6 +4010,7 @@ new Vue({
 		},
 		// Converte a transformação atual do bone em valores de keyframe no tempo atual
 		onGizmoChange(obj, mode) {
+			if (mode === 'scale') { this.onGizmoScale(obj); return; }
 			const boneUuid = obj.userData.uuid;
 			const channel = mode === 'rotate' ? 'rotation' : 'position';
 			// O snap já foi aplicado ao arraste no viewport (ângulo / deslocamento no eixo do gizmo).
@@ -4053,6 +4059,32 @@ new Vue({
 				return;
 			}
 			if (altHeld && this.gizmoCarry) this.carryLocators(edits);
+			this.applyMirror(edits);
+			this.selectedKeyframes = edits.map(e => e.kf.uuid);
+			this.refreshPose();
+		},
+		// Redimensionar: obj.scale traz o fator do arraste (ver setupGizmo). Cada bone selecionado é
+		// multiplicado pelo mesmo fator, mantendo as proporções; quem está em 0 cresce a partir do 0.
+		onGizmoScale(obj) {
+			if (this.selectedLocator) {
+				this.refreshPose();
+				if (!this.multiNotified) { this.multiNotified = true; this.flash('Alvos e poles não têm escala. Selecione um bone.'); }
+				return;
+			}
+			const factor = [obj.scale.x, obj.scale.y, obj.scale.z];
+			const scaled = (start) => start.map((v, i) => Math.round(Math.max(0, Math.abs(v) < 1e-4 ? factor[i] - 1 : v * Math.max(0, factor[i])) * 100) / 100);
+			this.ensureAnimation();
+			this.time = this.snapTime(this.time);
+			// Vários keyframes de escala selecionados, em tempos diferentes: o fator vale para todos
+			const multi = (this.gizmoKeyframes || []).filter(e => e.kf.channel === 'scale');
+			if (new Set(multi.map(e => Math.round(e.kf.time * 1000))).size > 1) {
+				for (const e of multi) { const v = scaled(e.values); e.kf.dataPoints = [{ x: v[0], y: v[1], z: v[2] }]; }
+				if (!this.multiNotified) { this.multiNotified = true; this.flash('Redimensionando ' + multi.length + ' keyframes selecionados.', 'info'); }
+				this.refreshPose();
+				return;
+			}
+			const edits = [...this.gizmoStartValues].map(([bone, start]) => ({ bone, kf: this.setKeyframe(bone, 'scale', this.time, scaled(start.scale)) }));
+			if (altHeld && this.gizmoCarry && [...this.gizmoStartValues.values()].every(s => s.scale.every(v => v > 1e-4))) this.carryLocators(edits);
 			this.applyMirror(edits);
 			this.selectedKeyframes = edits.map(e => e.kf.uuid);
 			this.refreshPose();

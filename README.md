@@ -23,7 +23,7 @@ Usa as mesmas tecnologias do Blockbench: **Electron**, **three.js** e **Vue 2**.
 - **Salvamento automático:** a cada **5 minutos** (Configurações → Salvar; 0 desliga), a aba aberta é gravada no próprio .abmodel se tiver alterações. Espera terminar o play ou um arraste para não travar a edição. Um projeto aberto de .bbmodel ou .geo.json precisa ser salvo uma vez como .abmodel (Ctrl+S) para entrar no salvamento automático.
 
 - **Timeline** com trilhas por bone (rotação, posição, escala), régua, cursor de tempo e keyframes arrastáveis (com snapping). Só aparecem os canais que têm keyframes. "Esconder todos" só limpa a lista da timeline: selecionar um bone o traz de volta (e ele fica), um por um ou vários de uma vez
-- **Gizmos** para animar bones: **V** mover, **R** girar — cada ajuste grava um keyframe no tempo atual
+- **Gizmos** para animar bones: **V** mover, **R** girar, **S** redimensionar (os cubos coloridos mudam um eixo; o do centro, todos: arraste para a direita ou para cima para crescer) — cada ajuste grava um keyframe no tempo atual
 - Editor de keyframe (tempo, X/Y/Z, interpolação) e de animação (nome, duração, loop, snapping)
 - Criar/excluir animações, desfazer/refazer (Ctrl+Z / Ctrl+Y)
 - **Barra da timeline como no Blockbench:** à esquerda, ícones de mostrar todos (olho: só os bones e modificadores com keyframes) e esconder todos, adicionar keyframe, **virar X/Y/Z** e onion skin; no centro, voltar ao começo, reproduzir/pausar e avançar ao fim; à direita, modo de rotação, tempo e velocidade.
@@ -45,6 +45,7 @@ Usa as mesmas tecnologias do Blockbench: **Electron**, **three.js** e **Vue 2**.
 | Tecla | Ação |
 | --- | --- |
 | V / R | Ferramenta mover / girar (eixos locais) |
+| S | Ferramenta redimensionar (escala, sempre nos eixos do bone) |
 | Shift+V / Shift+R | Ferramenta mover / girar (eixos globais) |
 | Q | Adicionar keyframe (canal da ferramenta atual) |
 | Shift+Q | Adicionar coluna de keyframes em todos os bones visíveis na timeline (nos canais que cada um mostra; bone sem keyframes: posição, rotação e escala) |

@@ -32,6 +32,7 @@ export const ACTIONS = [
 
 	{ id: 'tool_move', label: 'Ferramenta Mover (eixos locais)', category: 'Ferramentas', default: 'V' },
 	{ id: 'tool_rotate', label: 'Ferramenta Girar (eixos locais)', category: 'Ferramentas', default: 'R' },
+	{ id: 'tool_scale', label: 'Ferramenta Redimensionar (escala)', category: 'Ferramentas', default: 'S' },
 	{ id: 'tool_move_global', label: 'Ferramenta Mover (eixos globais)', category: 'Ferramentas', default: 'Shift+V' },
 	{ id: 'tool_rotate_global', label: 'Ferramenta Girar (eixos globais)', category: 'Ferramentas', default: 'Shift+R' },
 	{ id: 'grab', label: 'Mover com o mouse (estilo Blender)', category: 'Ferramentas', default: 'G' },
