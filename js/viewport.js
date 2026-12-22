@@ -1084,6 +1084,9 @@ export class Viewport {
 				wanted.set(mod.uuid + ':pole', [mid, this.objectsByUuid.get(mod.poleTarget), 0x35d0e8, mod.enabled]);
 			}
 		}
+		for (const m of (this.project && this.project.modifiers) || []) {
+			if (m.type === 'fakeparent' && m.parent) wanted.set(m.uuid, [this.objectsByUuid.get(m.bone), this.objectsByUuid.get(m.parent), 0xff9d5c, m.enabled]);
+		}
 		for (const [id, line] of this.modifierLines) {
 			if (!wanted.has(id)) { this.scene.remove(line); line.geometry.dispose(); this.modifierLines.delete(id); }
 		}
@@ -1425,6 +1428,7 @@ export class Viewport {
 			obj.position.copy(obj.userData.basePosition);
 			obj.rotation.copy(obj.userData.baseRotation);
 			obj.scale.copy(obj.userData.baseScale);
+			obj.userData.fakeParent = null; // preenchido pelo modificador Falso Parente
 		}
 	}
 

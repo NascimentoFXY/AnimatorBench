@@ -7,7 +7,7 @@ import { parseBedrockAnimations, toBedrockAnimationFile } from './bedrock.js';
 import { prepareAnimation, applyAnimation, advanceTime, sampleChannel, bezierHandles, quatToRotation, rotationToQuat, eulerSlerpError, slerpRotationValues } from './animation.js';
 import GraphPanel from './graph.js';
 import TimelinePanel, { CHANNELS, CHANNEL_LABELS, channelClass } from './timeline.js';
-import { MODIFIER_TYPES, POLE_DIRECTIONS, createIK, limbTip, ikEffectorLocal, virtualThighLength, createPhysics, createLookAt, LOOK_AXES, createLimitRotation, createNoise, globalAngles, SIM_TYPES, evaluationOrder, simulatePhysics, affectedBones, adjustableBones, boneAngles, ANIMATABLE_PARAMS } from './modifiers.js';
+import { MODIFIER_TYPES, createFakeParent, canFakeParent, inputBones, withoutFakeParent, POLE_DIRECTIONS, createIK, limbTip, ikEffectorLocal, virtualThighLength, createPhysics, createLookAt, LOOK_AXES, createLimitRotation, createNoise, globalAngles, SIM_TYPES, evaluationOrder, simulatePhysics, affectedBones, adjustableBones, boneAngles, ANIMATABLE_PARAMS } from './modifiers.js';
 import { createRigidBody, simulateRigidBody, boneHitbox } from './rigidbody.js';
 import { CONTROL_SHAPES, CONTROL_COLORS, defaultControl, shapeIconPath, sideColor } from './controls.js';
 import { compileMolang, evalMolang, isMolangText, MOLANG_PRESETS } from './molang.js';
@@ -162,6 +162,8 @@ function solveSmall(M, B) {
 // springy (física): o balanço é o movimento, não ruído. Sem suavizar a amostra nem fixar cantos, com
 // espaçamento sempre igual (mudar o espaçamento muda a velocidade da curva no keyframe: dá um tranco) e
 // conferindo também a VELOCIDADE, não só o ângulo: é ela que deixa o movimento "duro" quando se perde.
+// Faixas com position: true são de posição (px): 1° de precisão vale 0,2 px.
+const PX_TO_DEG = 5;
 function fitRotationCurves(tracksIn, tolerance, { loop = false, springy = false } = {}) {
 	const n = tracksIn[0].points.length;
 	const keyIdx0 = tracksIn[0].points.map((p, i) => i).filter(i => tracksIn[0].points[i].key !== false || i === 0 || i === n - 1);
@@ -174,7 +176,7 @@ function fitRotationCurves(tracksIn, tolerance, { loop = false, springy = false 
 		const acc = keyIdx0.map(() => 0);
 		for (const tr of tracksIn) for (let x = 1; x < keyIdx0.length - 1; x++) {
 			const p0 = tr.points[keyIdx0[x - 1]].v, p1 = tr.points[keyIdx0[x]].v, p2 = tr.points[keyIdx0[x + 1]].v;
-			for (let c = 0; c < 3; c++) acc[x] = Math.max(acc[x], Math.abs(p2[c] - 2 * p1[c] + p0[c]));
+			for (let c = 0; c < 3; c++) acc[x] = Math.max(acc[x], Math.abs(p2[c] - 2 * p1[c] + p0[c]) * (tr.position ? PX_TO_DEG : 1));
 		}
 		const thr = Math.max(3, tolerance * 3);
 		for (let x = 1; x < keyIdx0.length - 1; x++) if (acc[x] > thr && acc[x] >= acc[x - 1] && acc[x] >= acc[x + 1]) anchorSet.add(keyIdx0[x]);
@@ -201,7 +203,7 @@ function fitRotationCurves(tracksIn, tolerance, { loop = false, springy = false 
 	const keyIdx = pts.map((p, i) => i).filter(i => pts[i].key !== false || i === 0 || i === n - 1);
 	const out = (idx, vals, interpolation) => tracks.map((tr, ti) => idx.map((i, x) => ({ t: pts[i].t, v: vals[ti][x], interpolation })));
 	if (keyIdx.length <= 2) return out(keyIdx, tracks.map(tr => keyIdx.map(i => tr.points[i].v.slice())), 'linear');
-	const targets = tracks.map(tr => tr.points.map(p => rotationToQuat(p.v, tr.base, tr.inv, new THREE.Quaternion())));
+	const targets = tracks.map(tr => tr.position ? null : tr.points.map(p => rotationToQuat(p.v, tr.base, tr.inv, new THREE.Quaternion())));
 	const tol = tolerance * Math.PI / 180;
 	const q = new THREE.Quaternion();
 	// Ajusta os valores (pontas fixas nas amostras) e mede o erro de cada trecho entre keyframes.
@@ -253,7 +255,8 @@ function fitRotationCurves(tracksIn, tolerance, { loop = false, springy = false 
 			vals.push(V);
 			for (const { k, seg: sg, id4, w } of rows) {
 				const v = [0, 1, 2].map(d => w[0] * V[id4[0]][d] + w[1] * V[id4[1]][d] + w[2] * V[id4[2]][d] + w[3] * V[id4[3]][d]);
-				const e = rotationToQuat(v, tracks[ti].base, tracks[ti].inv, q).angleTo(targets[ti][k]);
+				const e = tracks[ti].position ? Math.hypot(...v.map((x, d) => x - points[k].v[d])) * PX_TO_DEG * Math.PI / 180
+					: rotationToQuat(v, tracks[ti].base, tracks[ti].inv, q).angleTo(targets[ti][k]);
 				if (e > segMax[sg]) segMax[sg] = e;
 				segSq[sg] += e * e; segN[sg]++;
 				// amostra exatamente num keyframe pertence aos dois trechos
@@ -270,14 +273,14 @@ function fitRotationCurves(tracksIn, tolerance, { loop = false, springy = false 
 	const velocityError = (rows, vals) => {
 		let diff = 0, total = 0, count = 0;
 		for (let ti = 0; ti < tracks.length; ti++) {
-			const V = vals[ti], P = tracks[ti].points;
+			const V = vals[ti], P = tracks[ti].points, unit = tracks[ti].position ? PX_TO_DEG : 1;
 			let last = null;
 			for (const i of keyIdx) {
 				const { id4, w } = rows[i];
 				const v = [0, 1, 2].map(d => w[0] * V[id4[0]][d] + w[1] * V[id4[1]][d] + w[2] * V[id4[2]][d] + w[3] * V[id4[3]][d]);
 				if (last) for (let d = 0; d < 3; d++) {
-					const real = P[i].v[d] - P[last.i].v[d];
-					diff += (v[d] - last.v[d] - real) ** 2; total += real * real; count++;
+					const real = (P[i].v[d] - P[last.i].v[d]) * unit;
+					diff += ((v[d] - last.v[d]) * unit - real) ** 2; total += real * real; count++;
 				}
 				last = { i, v };
 			}
@@ -560,12 +563,13 @@ new Vue({
 					{ title: 'Transformação', items: [{ type: 'limitrot', label: 'Limit Rotation', hint: 'Limita os ângulos do bone por eixo' }] },
 					{ title: 'Rastreamento', items: [{ type: 'lookat', label: 'Look At', hint: 'O bone olha para um ponto' }] },
 				] },
-			{ key: 'modifiers', title: 'Modificadores', addLabel: 'Adicionar modificador', types: ['ik', 'physics', 'rigidbody', 'noise'],
+			{ key: 'modifiers', title: 'Modificadores', addLabel: 'Adicionar modificador', types: ['ik', 'fakeparent', 'physics', 'rigidbody', 'noise'],
 				tip: 'Modificadores do bone nesta animação (cada animação tem os seus)',
-				addTip: 'IK, Física ou Corpo rígido',
-				empty: 'Nenhum modificador neste bone nesta animação. IK: selecione o bone final da cadeia (ex.: o pé). Física: selecione o primeiro bone (ex.: o início da cauda; ela desce pelos filhos). Corpo rígido: cai e colide com o chão e com o modelo.',
+				addTip: 'IK, Falso Parente, Física, Corpo rígido ou Ruído',
+				empty: 'Nenhum modificador neste bone nesta animação. IK: selecione o bone final da cadeia (ex.: o pé). Falso Parente: o bone acompanha outro bone sem mudar o modelo (ex.: a perna segue o tronco). Física: selecione o primeiro bone (ex.: o início da cauda; ela desce pelos filhos). Corpo rígido: cai e colide com o chão e com o modelo.',
 				menu: [
 					{ title: 'Rastreamento', items: [{ type: 'ik', label: 'IK', hint: 'A ponta da cadeia segue um alvo (membro de 1 bone: joelho virtual)' }] },
+					{ title: 'Relação', items: [{ type: 'fakeparent', label: 'Falso Parente', hint: 'O bone acompanha outro bone sem mudar a hierarquia do modelo' }] },
 					{ title: 'Física', items: [
 						{ type: 'physics', label: 'Física', hint: 'Cadeia com atraso e balanço (cauda, orelha, cabelo)' },
 						{ type: 'rigidbody', label: 'Corpo rígido', hint: 'Cai e colide com o chão e com o modelo' }] },
@@ -573,6 +577,7 @@ new Vue({
 				] },
 		],
 		modifierMenu: () => [
+			{ title: 'Relação', items: [{ type: 'fakeparent', label: 'Falso Parente', hint: 'O bone acompanha outro bone sem mudar a hierarquia do modelo' }] },
 			{ title: 'Transformação', items: [{ type: 'limitrot', label: 'Limit Rotation', hint: 'Limita os ângulos do bone por eixo' }] },
 			{ title: 'Rastreamento', items: [
 				{ type: 'ik', label: 'IK', hint: 'A ponta da cadeia segue um alvo (membro de 1 bone: joelho virtual)' },
@@ -1749,14 +1754,14 @@ new Vue({
 			this.timelineBones = this.animatedBones();
 			this.refreshPose();
 		},
-		// Modificadores IK que uma animação nova herda: os da animação selecionada (de onde você veio; sem
+		// Modificadores IK (e Falso Parente) que uma animação nova herda: os da animação selecionada (de onde você veio; sem
 		// nenhuma selecionada, a última da lista). Excluir o IK nela faz as próximas virem sem ele.
 		// withMotion: a animação nova já vem com movimento nos membros (pronta, biblioteca, importada);
 		// o IK vem desligado para não travar os membros no alvo parado.
 		inheritedIK(withMotion) {
 			if (!this.project) return [];
 			const from = this.animation || this.project.animations[this.project.animations.length - 1];
-			const list = ((from && from.modifiers) || []).filter(m => m.type === 'ik');
+			const list = ((from && from.modifiers) || []).filter(m => m.type === 'ik' || m.type === 'fakeparent');
 			return list.map(m => {
 				const copy = JSON.parse(JSON.stringify(m));
 				if (withMotion) copy.enabled = false;
@@ -1991,6 +1996,7 @@ new Vue({
 			for (const b of bones) {
 				let mod = list.find(m => m.type === src.type && m.bone === b);
 				let virtual = mod ? !!mod.virtualKnee : false;
+				if (mod && src.type === 'fakeparent' && src.parent && !canFakeParent(viewport, b, src.parent, true)) continue;
 				if (mod) { updated++; }
 				else {
 					const name = (src.type === 'limitrot' ? 'Limit Rot ' : src.type === 'lookat' ? 'Look At ' : short + ' ') + this.boneNames[b];
@@ -2013,6 +2019,10 @@ new Vue({
 					} else if (src.type === 'limitrot') { mod = createLimitRotation(b, name); list.push(mod); }
 					else if (src.type === 'physics') { mod = createPhysics(b, b, 'Física ' + this.boneNames[b]); list.push(mod); }
 					else if (src.type === 'rigidbody') { mod = createRigidBody(b, b, 'Corpo rígido ' + this.boneNames[b]); list.push(mod); }
+					else if (src.type === 'fakeparent') {
+						if (!canFakeParent(viewport, b, src.parent, true)) continue;
+						mod = createFakeParent(b, src.parent, 'Falso Parente ' + this.boneNames[b]); list.push(mod);
+					}
 					else if (src.type === 'noise') { mod = createNoise(b, 'Ruído ' + this.boneNames[b]); list.push(mod); }
 					else continue;
 					added++;
@@ -2227,7 +2237,7 @@ new Vue({
 					// Bones que mudam a entrada desta física: a cadeia e todos os parentes
 					const watched = new Set();
 					for (const id of affected.get(mod) || []) {
-						for (let o = viewport.objectsByUuid.get(id); o && o !== viewport.modelRoot; o = o.parent) if (o.userData.uuid) watched.add(o.userData.uuid);
+						for (const b of inputBones(viewport, id)) watched.add(b);
 					}
 					const deps = this.modifiers.filter(m => m !== mod && [...(affected.get(m) || [])].some(id => watched.has(id)));
 					const targets = new Set([...watched, mod.uuid]);
@@ -2862,26 +2872,28 @@ new Vue({
 		// ref: valores de rotação de referência. Entre as representações Euler equivalentes da pose,
 		// usa a mais próxima de ref (por padrão, a curva atual da animação), evitando saltos de 180°/360°.
 		// Camada de ajuste: o gizmo grava só a diferença em relação à base que toca por baixo
-		poseValues(obj, channel, ref) {
+		// baked: modificadores que estão sendo cozinhados (o efeito do Falso Parente deles entra no valor)
+		poseValues(obj, channel, ref, baked) {
 			const base = this.additiveBase && this.additiveBaseValue(obj.userData.uuid, channel);
-			if (!base) return this.poseValuesRaw(obj, channel, ref);
+			if (!base) return this.poseValuesRaw(obj, channel, ref, baked);
 			if (channel === 'rotation') {
 				const r = ref || this.curveRotation(obj.userData.uuid) || [0, 0, 0];
-				const total = this.poseValuesRaw(obj, channel, r.map((v, i) => v + base[i]));
+				const total = this.poseValuesRaw(obj, channel, r.map((v, i) => v + base[i]), baked);
 				return total.map((v, i) => v - base[i]);
 			}
-			const total = this.poseValuesRaw(obj, channel, ref);
+			const total = this.poseValuesRaw(obj, channel, ref, baked);
 			return channel === 'scale' ? total.map((v, i) => base[i] ? v / base[i] : v) : total.map((v, i) => v - base[i]);
 		},
-		poseValuesRaw(obj, channel, ref) {
+		poseValuesRaw(obj, channel, ref, baked) {
 			const inv = this.project.invertAnimationAxes ? -1 : 1;
+			const own = withoutFakeParent(obj, baked);
 			if (channel === 'rotation') {
 				const base = obj.userData.baseRotation;
-				return quatToRotation(obj.quaternion, base, inv, ref || this.curveRotation(obj.userData.uuid) || [0, 0, 0]);
+				return quatToRotation(own.quaternion, base, inv, ref || this.curveRotation(obj.userData.uuid) || [0, 0, 0]);
 			}
 			if (channel === 'position') {
 				const base = obj.userData.basePosition;
-				return [inv * (obj.position.x - base.x), obj.position.y - base.y, obj.position.z - base.z];
+				return [inv * (own.position.x - base.x), own.position.y - base.y, own.position.z - base.z];
 			}
 			const base = obj.userData.baseScale;
 			return [obj.scale.x / base.x, obj.scale.y / base.y, obj.scale.z / base.z];
@@ -3244,6 +3256,7 @@ new Vue({
 			if (type === 'lookat') { this.addLookAt(); return; }
 			if (type === 'limitrot') { this.addLimitRotation(); return; }
 			if (type === 'noise') { this.addNoise(); return; }
+			if (type === 'fakeparent') { this.addFakeParent(); return; }
 			if (type !== 'ik') return;
 			const bone = this.selectedBone;
 			if (!bone || this.boneOf(bone) !== bone || this.selectedLocator) { this.flash('Selecione o bone final da cadeia (ex.: o pé).'); return; }
@@ -3330,6 +3343,53 @@ new Vue({
 			this.setModifiers([...this.modifiers, mod]);
 			this.refreshPose();
 			this.flash('Ruído / Onda criado: ajuste amplitude (graus por eixo), frequência e cadeia. Com "Fechar loop", o movimento repete perfeito na duração da animação.', 'info');
+		},
+		// Falso Parente: 1 bone = escolhe o parente no painel; vários (Ctrl+clique) = o último clicado é o parente
+		addFakeParent() {
+			const bones = this.selectedBones.filter(b => this.boneOf(b) === b && !this.modifiers.some(m => m.target === b || m.poleTarget === b));
+			if (!bones.length) { this.flash('Selecione o bone que vai acompanhar outro (ex.: a perna).'); return; }
+			const parent = bones.length > 1 && bones.includes(this.selectedBone) ? this.selectedBone : null;
+			const has = (b) => this.modifiers.some(m => m.type === 'fakeparent' && m.bone === b);
+			const wanted = bones.filter(b => b !== parent);
+			const free = wanted.filter(b => !has(b));
+			if (!free.length) { this.select(wanted[0]); this.flash('Este bone já tem um Falso Parente: troque o parente no painel.'); return; }
+			const children = free.filter(b => !parent || canFakeParent(viewport, b, parent, true));
+			if (!children.length) { this.flash(this.boneNames[parent] + ' não pode ser o falso parente: ' + this.boneNames[free[0]] + ' já acompanha esse bone, ou é acompanhado por ele.'); return; }
+			this.pushUndo('Adicionar Falso Parente');
+			const names = [];
+			const add = (b, p) => { names.push(this.boneNames[b]); this.setModifiers([...this.modifiers, createFakeParent(b, p, 'Falso Parente ' + this.boneNames[b])]); };
+			for (const b of children) {
+				if (!has(b)) add(b, parent);
+				const other = this.autoMirror && this.mirrorBoneOf(b);
+				if (!other || has(other) || other === parent) continue;
+				const p = parent && (this.mirrorBoneOf(parent) || parent);
+				if (!p || canFakeParent(viewport, other, p, true)) add(other, p);
+			}
+			this.select(children[0]);
+			this.refreshPose();
+			this.flash(parent ? names.join(', ') + (names.length > 1 ? ' agora acompanham ' : ' agora acompanha ') + this.boneNames[parent] + '.' : 'Falso Parente criado: escolha no painel o bone que ' + this.boneNames[children[0]] + ' vai acompanhar.', 'info');
+		},
+		fakeTwin(mod) {
+			const other = this.autoMirror && this.mirrorBoneOf(mod.bone);
+			return (other && this.modifiers.find(m => m.type === 'fakeparent' && m.bone === other)) || null;
+		},
+		fakeParentOptions(mod) {
+			return this.boneList.filter(b => !b.locator && (b.uuid === mod.parent || canFakeParent(viewport, mod.bone, b.uuid, true)));
+		},
+		setFakeParent(mod, id) {
+			this.pushUndo('Trocar falso parente');
+			mod.parent = id || null;
+			const twin = this.fakeTwin(mod);
+			const p = id && (this.mirrorBoneOf(id) || id);
+			if (twin && (!p || canFakeParent(viewport, twin.bone, p, true))) twin.parent = p || null;
+			this.refreshPose();
+		},
+		setFakeFollow(mod, key, on) {
+			this.pushUndo();
+			this.$set(mod, key, !!on);
+			const twin = this.fakeTwin(mod);
+			if (twin) this.$set(twin, key, !!on);
+			this.refreshPose();
 		},
 		addLimitRotation() {
 			const bone = this.selectedBone;
@@ -3653,7 +3713,7 @@ new Vue({
 			if (this.selection.some(id => { const o = viewport.objectsByUuid.get(id); return !o || o.visible === false; })) this.select(mods[0].bone);
 			this.selectedKeyframes = [];
 			this.refreshPose();
-			this.flash(written + ' keyframes de rotação gravados em ' + bones.length + ' bone(s). ' + (mods.length > 1 ? 'Os modificadores foram desativados' : 'O modificador foi desativado') + ' (reative para continuar editando).');
+			this.flash(written + ' keyframes gravados em ' + bones.length + ' bone(s). ' + (mods.length > 1 ? 'Os modificadores foram desativados' : 'O modificador foi desativado') + ' (reative para continuar editando).');
 		},
 		// Grava na animação atual, em keyframes de rotação, a pose produzida pelos modificadores
 		bakeCurrentAnimation(mods) {
@@ -3667,6 +3727,11 @@ new Vue({
 				.filter(b => viewport.objectsByUuid.has(b) && !others.some(m => adjustableBones(viewport, m).includes(b)));
 			const bones = [...new Set([...mods.flatMap(m => affectedBones(viewport, m)), ...withAdjust])];
 			const samples = new Map(bones.map(b => [b, []]));
+			// Falso Parente: o bone também anda (posição ajustada junto com a rotação, nos mesmos tempos) e, sem
+			// "Seguir rotação", os keyframes de rotação dele ficam como estão
+			const fakes = mods.filter(m => m.type === 'fakeparent' && m.parent);
+			const moved = new Map(fakes.filter(m => m.followPosition !== false && !mods.some(o => (o.type === 'ik' && o.virtualKnee && o.bone === m.bone) || (o.type === 'rigidbody' && o.free && o.chainRoot === m.bone))).map(m => [m.bone, []]));
+			const keepRotation = new Set(bones.filter(b => !withAdjust.includes(b) && mods.filter(m => affectedBones(viewport, m).includes(b)).every(m => m.type === 'fakeparent' && (!m.parent || m.followRotation === false))));
 			// 2 amostras por quadro: keyframes só nos quadros; as do meio conferem a curva entre eles
 			const SUB = 2;
 			for (let f = 0; f <= frames * SUB; f++) {
@@ -3676,7 +3741,8 @@ new Vue({
 					const obj = viewport.objectsByUuid.get(bone);
 					const list = samples.get(bone);
 					const prev = list.length ? list[list.length - 1].v : this.curveRotationAt(bone, t);
-					list.push({ t, key: f % SUB === 0, v: quatToRotation(obj.quaternion, obj.userData.baseRotation, inv, prev || [0, 0, 0]) });
+					list.push({ t, key: f % SUB === 0, v: quatToRotation(withoutFakeParent(obj, mods).quaternion, obj.userData.baseRotation, inv, prev || [0, 0, 0]) });
+					if (moved.has(bone)) moved.get(bone).push({ t, key: f % SUB === 0, v: this.poseValues(obj, 'position', null, mods) });
 				}
 			}
 			// Grupos com os mesmos tempos de keyframe: os bones de um modificador (a cadeia do IK, da física…),
@@ -3697,15 +3763,28 @@ new Vue({
 			for (const b of bones) { const r = find(b); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(b); }
 			let written = 0;
 			// Física pura: segue o balanço. Com IK, corpo rígido (batidas) ou limites no meio há cantos de verdade
-			const springy = (bone) => mods.filter(m => affectedBones(viewport, m).includes(bone)).every(m => m.type === 'physics');
+			const springy = (bone) => { const own = mods.filter(m => m.type !== 'fakeparent' && affectedBones(viewport, m).includes(bone)); return own.length > 0 && own.every(m => m.type === 'physics'); };
 			for (const group of groups.values()) {
 				const opts = { loop: anim.loop === 'loop', springy: group.every(springy) };
-				const fitted = fitRotationCurves(group.map(bone => ({ points: samples.get(bone), base: viewport.objectsByUuid.get(bone).userData.baseRotation, inv })), this.bakeTolerance || 0.5, opts);
-				group.forEach((bone, gi) => {
+				const tracks = group.filter(b => !keepRotation.has(b)).map(bone => ({ bone, channel: 'rotation', points: samples.get(bone), base: viewport.objectsByUuid.get(bone).userData.baseRotation, inv }));
+				for (const bone of group) {
+					const points = moved.get(bone);
+					if (!points) continue;
+					const flat = points.every(p => p.v.every((v, c) => Math.abs(v - points[0].v[c]) < 0.01));
+					if (!flat) { tracks.push({ bone, channel: 'position', points, position: true }); continue; }
+					// Parado: um keyframe, ou nenhum se está no repouso
 					const animator = this.getAnimator(bone, true);
-					animator.keyframes = animator.keyframes.filter(k => k.channel !== 'rotation' && k.channel !== 'adjust'); // o Ajuste já está na rotação cozinhada
+					animator.keyframes = animator.keyframes.filter(k => k.channel !== 'position');
+					const v = points[0].v.map(round);
+					if (v.some(x => Math.abs(x) >= 0.01)) { animator.keyframes.push({ uuid: uuid(), channel: 'position', time: 0, interpolation: 'linear', dataPoints: [{ x: v[0], y: v[1], z: v[2] }] }); written++; }
+				}
+				if (!tracks.length) continue;
+				const fitted = fitRotationCurves(tracks, this.bakeTolerance || 0.5, opts);
+				tracks.forEach(({ bone, channel }, gi) => {
+					const animator = this.getAnimator(bone, true);
+					animator.keyframes = animator.keyframes.filter(k => k.channel !== channel && (channel !== 'rotation' || k.channel !== 'adjust')); // o Ajuste já está na rotação cozinhada
 					for (const p of fitted[gi]) {
-						animator.keyframes.push({ uuid: uuid(), channel: 'rotation', time: round(p.t), interpolation: p.interpolation,
+						animator.keyframes.push({ uuid: uuid(), channel, time: round(p.t), interpolation: p.interpolation,
 							dataPoints: [{ x: round(p.v[0]), y: round(p.v[1]), z: round(p.v[2]) }] });
 						written++;
 					}
@@ -3722,7 +3801,7 @@ new Vue({
 				const list = [];
 				for (let f = 0; f <= frames; f++) {
 					applyAnimation(prepared, f / fps, viewport);
-					list.push({ t: f / fps, v: this.poseValues(obj, 'position').map(round) });
+					list.push({ t: f / fps, v: this.poseValues(obj, 'position', null, mods).map(round) });
 				}
 				const keep = list.filter((p, i) => {
 					if (i === 0 || i === list.length - 1) return true;
@@ -3925,6 +4004,7 @@ new Vue({
 				if (!end) continue;
 				let owner = null;
 				for (let p = end.parent; p && !owner; p = p.parent) if (sel.includes(p)) owner = p.userData.uuid;
+				if (!owner) { const above = inputBones(viewport, mod.bone); const s = sel.find(o => o !== end && above.has(o.userData.uuid)); if (s) owner = s.userData.uuid; } // falso parente
 				if (!owner) continue;
 				for (const id of [mod.target, mod.poleTarget]) {
 					const loc = id && viewport.objectsByUuid.get(id);

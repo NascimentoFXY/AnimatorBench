@@ -141,7 +141,7 @@ function holdsOf(keys) {
 	return n;
 }
 
-const MOD_LABEL = { ik: 'IK', physics: 'Física', rigidbody: 'Corpo rígido', lookat: 'Look At', limitrot: 'Limit Rotation', noise: 'Ruído' };
+const MOD_LABEL = { ik: 'IK', physics: 'Física', rigidbody: 'Corpo rígido', lookat: 'Look At', limitrot: 'Limit Rotation', noise: 'Ruído', fakeparent: 'Falso Parente' };
 function modSummary(mod, bones) {
 	const name = (id) => (bones.get(id) || {}).name || '?';
 	const skip = /uuid|^target|^pole(?!Angle)|^bone$|name$|^id$|^enabled$|^type$|^keys$|^params$/i;
@@ -152,7 +152,7 @@ function modSummary(mod, bones) {
 		else if (typeof v === 'boolean') { if (v) fields.push(k); }
 		else if (typeof v === 'string' && v.length < 24) fields.push(k + '=' + v);
 	}
-	return (MOD_LABEL[mod.type] || mod.type) + ' em ' + name(mod.bone) + (mod.enabled === false ? ' (desligado)' : '') + (fields.length ? ': ' + fields.join(', ') : '');
+	return (MOD_LABEL[mod.type] || mod.type) + ' em ' + name(mod.bone) + (mod.type === 'fakeparent' && mod.parent ? ' seguindo ' + name(mod.parent) : '') + (mod.enabled === false ? ' (desligado)' : '') + (fields.length ? ': ' + fields.join(', ') : '');
 }
 
 // ---------- Uma animação ----------

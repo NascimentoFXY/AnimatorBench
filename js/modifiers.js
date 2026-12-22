@@ -12,6 +12,7 @@ export const MODIFIER_TYPES = {
 	limitrot: { label: 'Limit Rotation (limita a rotação por eixo)', short: 'Limit Rot' },
 	rigidbody: { label: 'Corpo rígido (cai e colide com o chão e o modelo)', short: 'Corpo rígido' },
 	noise: { label: 'Ruído / Onda (movimento procedural)', short: 'Ruído' },
+	fakeparent: { label: 'Falso Parente (segue outro bone sem mudar a hierarquia)', short: 'Parente' },
 };
 
 // Ruído / Onda: soma por cima da animação uma rotação procedural (respiração, tremor, balanço de
@@ -98,6 +99,35 @@ export function createLimitRotation(boneUuid, name) {
 		globalSpace: 0,
 		influence: 1,
 	};
+}
+
+// Falso Parente (como o "Child Of" do Blender): o bone acompanha outro bone como se fosse filho dele, sem
+// mudar o modelo. Ex.: pernas soltas do tronco. Os keyframes do bone continuam valendo por cima.
+export function createFakeParent(boneUuid, parentUuid, name) {
+	return { uuid: uuid(), type: 'fakeparent', name, enabled: true, bone: boneUuid, parent: parentUuid || null, followPosition: true, followRotation: true, influence: 1 };
+}
+// Bones que mudam a pose deste: ele, os parentes e os falsos parentes (com os parentes deles).
+// all: conta também os modificadores desligados (para não deixar criar um ciclo)
+export function inputBones(viewport, id, all) {
+	const mods = ((viewport.project && viewport.project.modifiers) || []).filter(m => m.type === 'fakeparent' && m.parent && (all || m.enabled));
+	const out = new Set();
+	const visit = (start) => {
+		for (let o = viewport.objectsByUuid.get(start); o && o !== viewport.modelRoot; o = o.parent) {
+			const u = o.userData.uuid;
+			if (!u || out.has(u)) continue;
+			out.add(u);
+			for (const m of mods) if (m.bone === u) visit(m.parent);
+		}
+	};
+	visit(id);
+	return out;
+}
+// Pode ser falso parente: não é o próprio bone, nem parente dele (já o acompanha), nem depende dele (ciclo)
+export function canFakeParent(viewport, bone, parent, all) {
+	const obj = viewport.objectsByUuid.get(bone), par = viewport.objectsByUuid.get(parent);
+	if (!obj || !par || obj === par) return false;
+	for (let o = obj.parent; o; o = o.parent) if (o === par) return false;
+	return !inputBones(viewport, parent, all).has(bone);
 }
 
 // Look At: o bone gira para o eixo escolhido (no repouso: frente = −Z, para onde o modelo olha)
@@ -317,6 +347,7 @@ function solveVirtualKnee(viewport, mod, influence) {
 	_qb.setFromEuler(_eb.copy(bone.userData.baseRotation || bone.rotation));
 	const restTip = tip.clone().applyQuaternion(_qb).add(base);
 	const up = base.clone().sub(restTip).normalize();
+	for (const e of bone.userData.fakeParent || []) if (e.quat) up.applyQuaternion(e.quat); // o quadril gira com o falso parente
 	const offset = bone.position.clone().sub(base);
 	const hipLocal = base.clone().addScaledVector(up, thigh).add(offset);
 	const H = parent.localToWorld(hipLocal.clone());
@@ -506,6 +537,52 @@ export function solveIK(viewport, mod) {
 		end.quaternion.copy(_qp).multiply(endWorldQuat);
 		end.updateMatrixWorld(true);
 	}
+}
+
+// Falso Parente: aplica no bone o quanto o parente se moveu desde o repouso, medido a partir do parente em
+// comum dos dois (o movimento que ambos já recebem da hierarquia não conta duas vezes).
+export function solveFakeParent(viewport, mod) {
+	if (!mod.parent || !canFakeParent(viewport, mod.bone, mod.parent)) return false;
+	const influence = Math.max(0, Math.min(1, paramAt(viewport, mod, 'influence', undefined, 1)));
+	if (influence <= 0) return true;
+	const bone = viewport.objectsByUuid.get(mod.bone), par = viewport.objectsByUuid.get(mod.parent);
+	viewport.modelRoot.updateMatrixWorld(true);
+	const above = new Set();
+	for (let o = bone.parent; o; o = o.parent) above.add(o);
+	let common = par.parent;
+	while (common && !above.has(common)) common = common.parent;
+	if (!common) return false;
+	const quatOf = (m) => { const q = new THREE.Quaternion(); m.decompose(V3(), q, V3()); return q; };
+	const restP = restWorldMatrix(viewport, par), restC = restWorldMatrix(viewport, common);
+	// Pivô do parente: onde estaria sem se mover (só com o parente em comum) e onde está
+	const from = V3().setFromMatrixPosition(restP).applyMatrix4(restC.clone().invert()).applyMatrix4(common.matrixWorld);
+	const to = from.clone().lerp(V3().setFromMatrixPosition(par.matrixWorld), influence);
+	const turn = quatOf(par.matrixWorld).multiply(quatOf(restP).invert()).multiply(quatOf(restC)).multiply(quatOf(common.matrixWorld).invert()).normalize();
+	if (influence < 1) turn.slerp(new THREE.Quaternion(), 1 - influence);
+	// No espaço do parente real do bone, onde ficam a posição e a rotação dele
+	const space = bone.parent.matrixWorld, sq = quatOf(space);
+	const matrix = space.clone().invert()
+		.multiply(new THREE.Matrix4().makeTranslation(to.x, to.y, to.z))
+		.multiply(new THREE.Matrix4().makeRotationFromQuaternion(turn))
+		.multiply(new THREE.Matrix4().makeTranslation(-from.x, -from.y, -from.z))
+		.multiply(space);
+	const entry = { mod, matrix: mod.followPosition === false ? null : matrix, quat: mod.followRotation === false ? null : sq.clone().invert().multiply(turn).multiply(sq) };
+	if (entry.matrix) bone.position.applyMatrix4(entry.matrix);
+	if (entry.quat) bone.quaternion.premultiply(entry.quat);
+	(bone.userData.fakeParent || (bone.userData.fakeParent = [])).push(entry);
+	bone.updateMatrixWorld(true);
+	return true;
+}
+// Posição e rotação do bone sem o Falso Parente: é o que vai para os keyframes (o gizmo mexe no resultado).
+// baked: modificadores que estão sendo cozinhados (o efeito deles fica)
+export function withoutFakeParent(obj, baked) {
+	const position = obj.position.clone(), quaternion = obj.quaternion.clone();
+	for (const e of (obj.userData.fakeParent || []).slice().reverse()) {
+		if (baked && baked.includes(e.mod)) continue;
+		if (e.matrix) position.applyMatrix4(e.matrix.clone().invert());
+		if (e.quat) quaternion.premultiply(e.quat.clone().invert());
+	}
+	return { position, quaternion };
 }
 
 // Look At: gira o bone (a partir da pose animada, só o necessário) para o eixo escolhido apontar
@@ -1018,14 +1095,24 @@ export function applyPhysics(viewport, mod) {
 // na ordem contrária, o giro do pai era somado por cima da direção simulada (filhos de lado).
 // No mesmo nível, vale a ordem da lista.
 export function evaluationOrder(viewport, mods) {
-	const depth = (id) => {
-		let d = 0;
-		for (let o = viewport.objectsByUuid.get(id); o && o !== viewport.modelRoot; o = o.parent) d++;
-		return d;
+	// Um bone com Falso Parente fica abaixo dele também: tudo o que move o falso parente vem antes
+	const fakes = ((viewport.project && viewport.project.modifiers) || []).filter(m => m.type === 'fakeparent' && m.enabled && m.parent);
+	const known = new Map();
+	const depth = (id, path = []) => {
+		if (known.has(id)) return known.get(id);
+		const o = viewport.objectsByUuid.get(id);
+		if (!o || path.includes(id)) return 0;
+		const next = [...path, id];
+		let d = o.parent && o.parent !== viewport.modelRoot ? depth(o.parent.userData.uuid, next) : 0;
+		for (const f of fakes) if (f.bone === id) d = Math.max(d, depth(f.parent, next));
+		known.set(id, d + 1);
+		return d + 1;
 	};
 	// Bone mais alto que o modificador gira
 	const top = (m) => m.type === 'ik' && !m.virtualKnee && m.chainRoot ? m.chainRoot : m.bone;
-	return mods.map((m, i) => ({ m, i, d: depth(top(m)) })).sort((a, b) => a.d - b.d || a.i - b.i).map(e => e.m);
+	// No mesmo bone, o Falso Parente vem primeiro (é a base dos outros)
+	const late = (m) => m.type === 'fakeparent' ? 0 : 1;
+	return mods.map((m, i) => ({ m, i, d: depth(top(m)) })).sort((a, b) => a.d - b.d || late(a.m) - late(b.m) || a.i - b.i).map(e => e.m);
 }
 export function solveModifiers(viewport) {
 	const mods = viewport.project && viewport.project.modifiers;
@@ -1036,6 +1123,7 @@ export function solveModifiers(viewport) {
 		const bones = adjustableBones(viewport, mod);
 		bones.forEach(id => done.add(id));
 		let applied = false;
+		if (mod.type === 'fakeparent') { solveFakeParent(viewport, mod); continue; }
 		if (mod.type === 'ik') { solveIK(viewport, mod); applied = true; }
 		else if (mod.type === 'lookat') applied = solveLookAt(viewport, mod);
 		// IK e Look At sobrescrevem a rotação: os Limit Rotation dos bones que eles movem valem de novo
@@ -1090,6 +1178,7 @@ export const ANIMATABLE_PARAMS = {
 	physics: ['stiffness', 'gravity', 'damping', 'influence'],
 	rigidbody: ['gravity', 'stiffness', 'influence'],
 	noise: ['ampX', 'ampY', 'ampZ', 'frequency', 'influence'],
+	fakeparent: ['influence'],
 };
 // Valor do parâmetro no tempo t: keyframes da animação atual, senão o valor fixo do modificador
 export function paramAt(viewport, mod, key, t, fallback) {
@@ -1103,7 +1192,7 @@ export function paramAt(viewport, mod, key, t, fallback) {
 // Bones cuja rotação o modificador altera (usado no bake)
 export function affectedBones(viewport, mod) {
 	if (SIM_TYPES.has(mod.type)) return physicsChain(viewport, mod).map(o => o.userData.uuid);
-	if (mod.type === 'lookat' || mod.type === 'limitrot') return [mod.bone];
+	if (mod.type === 'lookat' || mod.type === 'limitrot' || mod.type === 'fakeparent') return [mod.bone];
 	if (mod.type === 'noise') return noiseBones(viewport, mod).map(n => n.obj.userData.uuid);
 	if (mod.type !== 'ik') return [];
 	if (mod.virtualKnee) return [mod.bone];

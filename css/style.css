@@ -434,6 +434,7 @@ input.molang.error, .molang-input.error { color: #ff7b7b; border-color: #a33; }
 .modifier-card.type-ik { --mod-color: #ffb400; }
 .modifier-card.type-physics { --mod-color: #5bd16a; }
 .modifier-card.type-lookat { --mod-color: #4aa8ff; }
+.modifier-card.type-fakeparent { --mod-color: #ff9d5c; }
 .modifier-card { border-left-color: var(--mod-color, #ffb400); }
 .modifier-card .modifier-badge { background: var(--mod-color, #ffb400); }
 .modifier-card.off { border-left-color: #8a8f99; }
@@ -528,6 +529,7 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 .mod-menu button:hover { background: var(--accent-dim); }
 .mm-icon { display: inline-flex; width: 18px; }
 .mm-limitrot .mm-icon { color: #ff6b9a; } .mm-ik .mm-icon { color: #ffb400; } .mm-lookat .mm-icon { color: #4aa8ff; }
+.mm-fakeparent .mm-icon { color: #ff9d5c; }
 .mm-physics .mm-icon { color: #5bd16a; } .mm-rigidbody .mm-icon { color: #a77bff; }
 /* Espelhar animando (como o do Blockbench) */
 .mirror-tool { position: relative; display: inline-flex; }
@@ -573,6 +575,7 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 .tl-row.mod-rigidbody { --ch-param: #b48cff; }
 .tl-row.mod-lookat { --ch-param: #7a8cff; }
 .tl-row.mod-limitrot { --ch-param: #ff6b9a; }
+.tl-row.mod-fakeparent { --ch-param: #ff9d5c; }
 .kf.param { background: #1b1e24; box-shadow: inset 0 0 0 2px var(--ch-param); }
 .kf.param::after { content: ''; position: absolute; inset: 3px; background: var(--ch-param); opacity: .55; border-radius: inherit; }
 .kf.param.selected { box-shadow: inset 0 0 0 2px var(--ch-param), 0 0 0 2px #fff; }
@@ -825,6 +828,7 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 .new-anim-dialog .na-mod:hover { background: rgba(255,255,255,.04); }
 .new-anim-dialog .na-type { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 3px; background: rgba(47,140,255,.18); color: #7cc0ff; flex: none; }
 .new-anim-dialog .na-type.t-physics, .new-anim-dialog .na-type.t-rigidbody { background: rgba(255,170,60,.16); color: #ffbe6b; }
+.new-anim-dialog .na-type.t-fakeparent { background: rgba(255,157,92,.15); color: #ff9d5c; }
 .new-anim-dialog .na-type.t-lookat { background: rgba(80,220,140,.15); color: #7fe0a8; }
 .new-anim-dialog .na-type.t-noise { background: rgba(180,120,255,.16); color: #c9a4ff; }
 .new-anim-dialog .na-type.t-limitrot { background: rgba(255,255,255,.08); color: var(--text-dim); }
