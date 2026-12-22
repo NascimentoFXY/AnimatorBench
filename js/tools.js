@@ -34,7 +34,7 @@ export const ANIM_PRESETS = [
 const CH3 = ['rotation', 'position', 'scale'];
 const numericKf = (k) => k.dataPoints.length && k.dataPoints.every(p => [p.x, p.y, p.z].every(v => Number.isFinite(Number(v))));
 const kfValues = (k, last) => { const p = k.dataPoints[last ? k.dataPoints.length - 1 : 0]; return [Number(p.x), Number(p.y), Number(p.z)]; };
-const channelOf = (kfs) => prepareAnimation({ animators: [{ target: 'c', keyframes: kfs }], length: 0, snapping: 24 }).tracks[0].channels[kfs[0].channel];
+const channelOf = (kfs, loop) => prepareAnimation({ animators: [{ target: 'c', keyframes: kfs }], loop, length: 0, snapping: 24 }).tracks[0].channels[kfs[0].channel];
 
 function loadGlobalPoses() {
 	try { return JSON.parse(localStorage.getItem(POSE_KEY) || '[]'); } catch (e) { return []; }
@@ -325,7 +325,7 @@ export const toolMethods = {
 		this.pushUndo('Deslocar fase');
 		const wrap = (t) => ((t % L) + L) % L;
 		for (const { animator, ch, kfs } of chans) {
-			const prep = channelOf(kfs);
+			const prep = channelOf(kfs, anim.loop);
 			const hasZero = kfs.some(k => Math.abs(k.time) < 1e-4);
 			const moved = kfs.filter(k => !(hasZero && Math.abs(k.time - L) < 1e-4)).map(k => Object.assign({}, k, { time: round(wrap(k.time + d)) }));
 			const edgeVal = sampleChannel(prep, wrap(-d)).map(round);
@@ -370,7 +370,7 @@ export const toolMethods = {
 		const fps = (this.animation && this.animation.snapping) || 24;
 		let removed = 0;
 		for (const { animator, ch, kfs, picked } of chans) {
-			const ref = channelOf(kfs);
+			const ref = channelOf(kfs, this.animation.loop);
 			let list = kfs.slice();
 			const can = picked ? new Set(picked.map(k => k.uuid)) : null;
 			let changed = true;
@@ -380,7 +380,7 @@ export const toolMethods = {
 					const k = list[i];
 					if (can && !can.has(k.uuid)) continue;
 					const trial = list.filter((_, j) => j !== i);
-					const test = channelOf(trial);
+					const test = channelOf(trial, this.animation.loop);
 					const t0 = list[i - 1].time, t1 = list[i + 1].time;
 					let err = 0;
 					for (let t = t0; t <= t1 + 1e-6; t += 1 / (fps * 2)) {

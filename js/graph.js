@@ -47,7 +47,7 @@ export default {
 			const list = [];
 			const end = Math.max(this.animation ? this.animation.length || 0 : 0, ...this.channels.map(c => c.kfs[c.kfs.length - 1].time));
 			for (const c of this.channels) {
-				const prep = prepareAnimation({ animators: [{ target: 't', keyframes: c.kfs }], length: end, snapping: 24 }).tracks[0].channels[c.ch];
+				const prep = prepareAnimation({ animators: [{ target: 't', keyframes: c.kfs }], loop: this.animation && this.animation.loop, length: end, snapping: 24 }).tracks[0].channels[c.ch];
 				for (const a of c.axes) {
 					const id = c.key + '|' + a;
 					if (this.hidden[id]) continue;
@@ -118,7 +118,7 @@ export default {
 			let tMin = 0, tMax = Math.max(0.5, this.animation ? this.animation.length || 0 : 0), vMin = Infinity, vMax = -Infinity;
 			for (const c of this.channels) for (const a of c.axes) {
 				if (this.hidden[c.key + '|' + a]) continue;
-				const prep = prepareAnimation({ animators: [{ target: 't', keyframes: c.kfs }], length: tMax, snapping: 24 }).tracks[0].channels[c.ch];
+				const prep = prepareAnimation({ animators: [{ target: 't', keyframes: c.kfs }], loop: this.animation && this.animation.loop, length: tMax, snapping: 24 }).tracks[0].channels[c.ch];
 				for (let i = 0; i <= 80; i++) { const v = sampleChannel(prep, tMin + (tMax - tMin) * i / 80)[a]; if (v < vMin) vMin = v; if (v > vMax) vMax = v; }
 				for (const k of c.kfs) tMax = Math.max(tMax, k.time);
 			}

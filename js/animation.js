@@ -88,7 +88,11 @@ export function prepareAnimation(animation, invertAxes = false) {
 				bezier: kf.bezier || null,
 			});
 		}
-		for (const key in channels) channels[key].sort((a, b) => a.time - b.time);
+		for (const key in channels) {
+			channels[key].sort((a, b) => a.time - b.time);
+			// Loop: a curva suave olha os keyframes do outro lado da emenda (como no Blockbench)
+			channels[key].wrap = animation.loop === 'loop' && channels[key].length >= 3;
+		}
 		tracks.push({ target: animator.target, name: animator.name, channels });
 	}
 	// molangCount: expressões Molang com erro (as válidas são avaliadas na prévia)
@@ -138,8 +142,10 @@ export function sampleChannel(keyframes, time) {
 		return [0, 1, 2].map(a => bezierValue(before.time, bl[a], hb.rt[a], hb.rv[a], after.time, aa[a], ha.lt[a], ha.lv[a], time));
 	}
 	if (before.interpolation === 'catmullrom' || after.interpolation === 'catmullrom') {
-		const prev = keyframes[i - 1] ? resolve(keyframes[i - 1].leave, time) : bl;
-		const next = keyframes[i + 2] ? resolve(keyframes[i + 2].arrive, time) : aa;
+		const kPrev = keyframes[i - 1] || (keyframes.wrap ? keyframes[keyframes.length - 2] : null);
+		const kNext = keyframes[i + 2] || (keyframes.wrap ? keyframes[1] : null);
+		const prev = kPrev ? resolve(kPrev.leave, time) : bl;
+		const next = kNext ? resolve(kNext.arrive, time) : aa;
 		return [0, 1, 2].map(a => catmullRom(prev[a], bl[a], aa[a], next[a], alpha));
 	}
 	return [0, 1, 2].map(a => bl[a] + (aa[a] - bl[a]) * alpha);

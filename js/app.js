@@ -91,7 +91,7 @@ function bakeBezierForBedrock(animations) {
 			for (const ch in byCh) {
 				const kfs = byCh[ch].sort((a, b) => a.time - b.time);
 				if (!kfs.some(k => k.interpolation === 'bezier') || kfs.some(k => k.dataPoints.some(p => [p.x, p.y, p.z].some(v => typeof v === 'string' && isNaN(Number(v)))))) continue;
-				const prep = prepareAnimation({ animators: [{ target: 'x', keyframes: kfs }], length: anim.length, snapping: fps }).tracks[0].channels[ch];
+				const prep = prepareAnimation({ animators: [{ target: 'x', keyframes: kfs }], loop: anim.loop, length: anim.length, snapping: fps }).tracks[0].channels[ch];
 				const extra = [];
 				for (let i = 0; i < kfs.length - 1; i++) {
 					const a = kfs[i], b = kfs[i + 1];
@@ -158,7 +158,11 @@ function solveSmall(M, B) {
 //    curvatura, que tira o vai-e-volta sem afastar a curva do resultado;
 // 3. só o trecho que passa da tolerância ganha um keyframe no meio (e é reajustado);
 // 4. testa vários N e fica com o que dá menos keyframes (empate: o espaçamento maior).
-function fitRotationCurves(tracksIn, tolerance) {
+// loop: a curva suave emenda o fim no começo (como no Blockbench).
+// springy (física): o balanço é o movimento, não ruído. Sem suavizar a amostra nem fixar cantos, com
+// espaçamento sempre igual (mudar o espaçamento muda a velocidade da curva no keyframe: dá um tranco) e
+// conferindo também a VELOCIDADE, não só o ângulo: é ela que deixa o movimento "duro" quando se perde.
+function fitRotationCurves(tracksIn, tolerance, { loop = false, springy = false } = {}) {
 	const n = tracksIn[0].points.length;
 	const keyIdx0 = tracksIn[0].points.map((p, i) => i).filter(i => tracksIn[0].points[i].key !== false || i === 0 || i === n - 1);
 	const perFrame = keyIdx0.length > 1 ? Math.max(1, Math.round((n - 1) / (keyIdx0.length - 1))) : 1;
@@ -166,7 +170,7 @@ function fitRotationCurves(tracksIn, tolerance) {
 	// limite e para; o pé encosta no chão). Viram keyframes fixos ("âncoras") e a suavização não passa por
 	// eles: o canto continua seco, sem a curva passar do ponto
 	const anchorSet = new Set([0, n - 1]);
-	{
+	if (!springy) {
 		const acc = keyIdx0.map(() => 0);
 		for (const tr of tracksIn) for (let x = 1; x < keyIdx0.length - 1; x++) {
 			const p0 = tr.points[keyIdx0[x - 1]].v, p1 = tr.points[keyIdx0[x]].v, p2 = tr.points[keyIdx0[x + 1]].v;
@@ -181,7 +185,7 @@ function fitRotationCurves(tracksIn, tolerance) {
 	// quadro do resultado (IK preso num Limit Rotation, física) não viram keyframe por quadro
 	const sigma = perFrame, radius = Math.ceil(sigma * 2.5);
 	const kern = []; for (let d = -radius; d <= radius; d++) kern.push(Math.exp(-(d * d) / (2 * sigma * sigma)));
-	const tracks = tracksIn.map(tr => ({ ...tr, points: tr.points.map((p, i) => {
+	const tracks = springy ? tracksIn : tracksIn.map(tr => ({ ...tr, points: tr.points.map((p, i) => {
 		if (anchorSet.has(i)) return p;
 		const lo = anchorsSorted[spanOf[i]], hi = anchorsSorted[Math.min(anchorsSorted.length - 1, spanOf[i] + 1)];
 		const v = [0, 0, 0]; let ws = 0;
@@ -200,9 +204,10 @@ function fitRotationCurves(tracksIn, tolerance) {
 	const targets = tracks.map(tr => tr.points.map(p => rotationToQuat(p.v, tr.base, tr.inv, new THREE.Quaternion())));
 	const tol = tolerance * Math.PI / 180;
 	const q = new THREE.Quaternion();
-	// Ajusta os valores (pontas fixas nas amostras) e mede o erro de cada trecho entre keyframes
-	const fit = (idx, smooth = 1) => {
-		const K = idx.length, F = K - 2;
+	// Ajusta os valores (pontas fixas nas amostras) e mede o erro de cada trecho entre keyframes.
+	// ready: valores prontos (só mede)
+	const fit = (idx, smooth = 1, ready = null) => {
+		const K = idx.length, F = K - 2, wrap = loop && K >= 3;
 		const vals = [], segMax = new Array(K - 1).fill(0), segSq = new Array(K - 1).fill(0), segN = new Array(K - 1).fill(0);
 		// pesos catmull de cada amostra (iguais para todos os bones)
 		const rows = [];
@@ -211,7 +216,7 @@ function fitRotationCurves(tracksIn, tolerance) {
 			while (seg < K - 2 && idx[seg + 1] <= k) seg++;
 			const t0 = pts[idx[seg]].t, t1 = pts[idx[seg + 1]].t;
 			const w = catmullWeights(Math.min(1, Math.max(0, (pts[k].t - t0) / Math.max(t1 - t0, 1e-9))));
-			rows.push({ k, seg, id4: [seg > 0 ? seg - 1 : seg, seg, seg + 1, seg + 2 < K ? seg + 2 : seg + 1], w });
+			rows.push({ k, seg, id4: [seg > 0 ? seg - 1 : wrap ? K - 2 : seg, seg, seg + 1, seg + 2 < K ? seg + 2 : wrap ? 1 : seg + 1], w });
 		}
 		// suavização: penalidade na 2ª diferença dos valores (proporcional às amostras por trecho)
 		const lambda = smooth * 0.08 * n / Math.max(1, K);
@@ -220,7 +225,7 @@ function fitRotationCurves(tracksIn, tolerance) {
 			const ends = [points[idx[0]].v, points[idx[K - 1]].v];
 			const valAt = (p, X) => p === 0 ? ends[0] : p === K - 1 ? ends[1] : X[p - 1];
 			let X = [];
-			if (F > 0) {
+			if (F > 0 && !ready) {
 				const M = Array.from({ length: F }, () => new Array(F).fill(0));
 				const Bv = Array.from({ length: F }, () => [0, 0, 0]);
 				const addRow = (coef, rhs, weight) => { // coef: Map(p → c), rhs: [3]
@@ -244,7 +249,7 @@ function fitRotationCurves(tracksIn, tolerance) {
 				for (let p = 0; p < F; p++) M[p][p] += 1e-6;
 				X = solveSmall(M, Bv) || idx.slice(1, -1).map(i => points[i].v.slice());
 			}
-			const V = idx.map((i, p) => valAt(p, X).slice());
+			const V = ready ? ready[ti] : idx.map((i, p) => valAt(p, X).slice());
 			vals.push(V);
 			for (const { k, seg: sg, id4, w } of rows) {
 				const v = [0, 1, 2].map(d => w[0] * V[id4[0]][d] + w[1] * V[id4[1]][d] + w[2] * V[id4[2]][d] + w[3] * V[id4[3]][d]);
@@ -258,7 +263,26 @@ function fitRotationCurves(tracksIn, tolerance) {
 		// Erro do trecho (em "tolerâncias"): a média quadrática conta inteira; o pico pode ir a 2× (um canto
 		// entre dois quadros nunca é seguido exatamente, e um pico isolado não aparece no movimento)
 		const segErr = segMax.map((m, sg) => Math.max(segN[sg] ? Math.sqrt(segSq[sg] / segN[sg] / tracks.length) : 0, m / 2));
-		return { vals, segErr };
+		return { vals, segErr, velErr: springy ? velocityError(rows, vals) : 0 };
+	};
+	// Erro da velocidade (quadro a quadro) em relação à velocidade do próprio movimento: 0 = igual, 1 = parado.
+	// Abaixo de ~1 décimo da precisão por quadro ninguém vê: conta como zero (pano quase parado não ganha keyframes)
+	const velocityError = (rows, vals) => {
+		let diff = 0, total = 0, count = 0;
+		for (let ti = 0; ti < tracks.length; ti++) {
+			const V = vals[ti], P = tracks[ti].points;
+			let last = null;
+			for (const i of keyIdx) {
+				const { id4, w } = rows[i];
+				const v = [0, 1, 2].map(d => w[0] * V[id4[0]][d] + w[1] * V[id4[1]][d] + w[2] * V[id4[2]][d] + w[3] * V[id4[3]][d]);
+				if (last) for (let d = 0; d < 3; d++) {
+					const real = P[i].v[d] - P[last.i].v[d];
+					diff += (v[d] - last.v[d] - real) ** 2; total += real * real; count++;
+				}
+				last = { i, v };
+			}
+		}
+		return Math.sqrt(diff * 3 / Math.max(count, 1)) <= tolerance * 0.2 ? 0 : Math.sqrt(diff / Math.max(total, 1e-9));
 	};
 	// Grade a cada `step` keyframes possíveis, subdividindo só os trechos que passam da tolerância
 	const pos = new Map(keyIdx.map((i, x) => [i, x]));
@@ -293,6 +317,31 @@ function fitRotationCurves(tracksIn, tolerance) {
 		}
 		return { idx, vals: r.vals, err: Math.max(...r.segErr) };
 	};
+	if (springy) {
+		const frames = keyIdx.length - 1;
+		const grid = (parts) => {
+			const idx = Array.from({ length: parts + 1 }, (_, p) => keyIdx[Math.round(frames * p / parts)]);
+			return { idx, ...fit(idx, 0.02) };
+		};
+		const err = (r) => Math.max(...r.segErr);
+		const velTol = 0.1 + 0.2 * Math.min(1, tolerance);
+		const finest = grid(Math.max(2, Math.floor(frames / 2))); // nunca mais perto que 2 quadros
+		const limit = Math.max(tol, err(finest) * 2) + 1e-9, velLimit = Math.max(velTol, finest.velErr * 1.5) + 1e-9;
+		let best = finest;
+		for (let parts = 2; parts < frames / 2; parts++) {
+			const r = grid(parts);
+			if (err(r) <= limit && r.velErr <= velLimit) { best = r; break; }
+		}
+		// A grade adaptada (a mesma dos outros modificadores) serve se ficar com menos keyframes e o mesmo movimento
+		const at = new Map(pts.map((p, i) => [p.t, i]));
+		const lean = fitRotationCurves(tracksIn, tolerance, { loop });
+		if (lean[0].length > 2 && lean[0].length < best.idx.length) {
+			const r = { idx: lean[0].map(p => at.get(p.t)), vals: lean.map(l => l.map(p => p.v)) };
+			Object.assign(r, fit(r.idx, 0, r.vals));
+			if (err(r) <= limit * 1.3 && r.velErr <= Math.max(velLimit, best.velErr * 1.4)) best = r;
+		}
+		return out(best.idx, best.vals, 'catmullrom');
+	}
 	// Trechos que nem um keyframe por quadro acompanham (ex.: um estalo do IK) ficam com um por quadro
 	// em todas as opções; fora deles vale a tolerância. Fica a opção com menos keyframes.
 	const minStep = keyIdx.length > 5 ? 2 : 1;
@@ -2798,7 +2847,7 @@ new Vue({
 			for (const k of animator.keyframes) if (k.channel === other && k.time > prev.time + 1e-4 && k.time < time - 1e-4 && (last === null || k.time > last)) last = k.time;
 			if (last === null) return;
 			const times = [last];
-			const track = prepareAnimation({ animators: [{ target: animator.target, keyframes: animator.keyframes }], length: this.animation.length, snapping: this.animation.snapping }).tracks[0];
+			const track = prepareAnimation({ animators: [{ target: animator.target, keyframes: animator.keyframes }], loop: this.animation.loop, length: this.animation.length, snapping: this.animation.snapping }).tracks[0];
 			for (const t of [...new Set(times)].sort((a, b) => a - b)) {
 				if (animator.keyframes.some(k => k.channel === channel && Math.abs(k.time - t) < 1e-4)) continue;
 				const v = sampleChannel(track.channels[channel], t) || [0, 0, 0];
@@ -3643,8 +3692,11 @@ new Vue({
 			const groups = new Map();
 			for (const b of bones) { const r = find(b); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(b); }
 			let written = 0;
+			// Física pura: segue o balanço. Com IK, corpo rígido (batidas) ou limites no meio há cantos de verdade
+			const springy = (bone) => mods.filter(m => affectedBones(viewport, m).includes(bone)).every(m => m.type === 'physics');
 			for (const group of groups.values()) {
-				const fitted = fitRotationCurves(group.map(bone => ({ points: samples.get(bone), base: viewport.objectsByUuid.get(bone).userData.baseRotation, inv })), this.bakeTolerance || 0.5);
+				const opts = { loop: anim.loop === 'loop', springy: group.every(springy) };
+				const fitted = fitRotationCurves(group.map(bone => ({ points: samples.get(bone), base: viewport.objectsByUuid.get(bone).userData.baseRotation, inv })), this.bakeTolerance || 0.5, opts);
 				group.forEach((bone, gi) => {
 					const animator = this.getAnimator(bone, true);
 					animator.keyframes = animator.keyframes.filter(k => k.channel !== 'rotation' && k.channel !== 'adjust'); // o Ajuste já está na rotação cozinhada
