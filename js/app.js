@@ -400,6 +400,7 @@ new Vue({
 		notice: null,
 		noticeId: 0,
 		showGrid: true,
+		showGround: !!settings.showGround, // chão infinito com grade de 1 bloco
 		dragging: false,
 		playing: false,
 		speed: 1,
@@ -747,7 +748,7 @@ new Vue({
 					item('timeline_hide_all', 'Esconder todos os bones da timeline', hasProject),
 				] },
 				{ id: 'view', label: 'Visualizar', items: [
-					item('frame_model', null, hasProject), item('frame_selected', null, this.selection.length > 0), item('center_selected', null, hasProject), item('toggle_grid'), item('toggle_hitboxes', this.showHitboxes ? 'Esconder hitboxes' : 'Mostrar hitboxes', hasProject), item('toggle_controls', this.showControls ? 'Esconder controles' : 'Mostrar controles', hasProject), sep,
+					item('frame_model', null, hasProject), item('frame_selected', null, this.selection.length > 0), item('center_selected', null, hasProject), item('toggle_grid'), item('toggle_ground', this.showGround ? 'Esconder chão' : 'Mostrar chão'), item('toggle_hitboxes', this.showHitboxes ? 'Esconder hitboxes' : 'Mostrar hitboxes', hasProject), item('toggle_controls', this.showControls ? 'Esconder controles' : 'Mostrar controles', hasProject), sep,
 					item('expand_groups', 'Expandir todos os grupos', hasGroups), item('collapse_groups', 'Recolher todos os grupos', hasGroups), item('show_groups', 'Mostrar todos os grupos', hasGroups), item('hide_groups', 'Esconder todos os grupos', hasGroups), sep,
 					item('view_front'), item('view_back'), item('view_right'), item('view_left'), item('view_top'), item('view_bottom'), item('toggle_ortho', this.ortho ? 'Vista em perspectiva' : 'Vista ortográfica'), sep,
 					item('toggle_motion_path', this.showMotionPath ? 'Esconder caminho de movimento' : 'Caminho de movimento', hasProject), item('toggle_limit_fans', this.showLimitFans ? 'Esconder limites de rotação' : 'Mostrar limites de rotação', hasProject), item('load_reference', this.reference ? 'Trocar referência…' : 'Imagem / vídeo de referência…', hasProject), sep,
@@ -797,6 +798,7 @@ new Vue({
 		openPaths: { handler() { this.syncWatchedFiles(); } },
 		showControls() { this.saveSettings(); this.syncControls(); },
 		showLimitFans() { this.saveSettings(); },
+		showGround() { viewport.setGroundVisible(this.showGround); this.saveSettings(); },
 		styleFolder() { this.saveSettings(); },
 		styleAutoUpdate() { this.saveSettings(); },
 		// Leques do Limit Rotation: os dos bones selecionados e o do card em foco
@@ -823,6 +825,7 @@ new Vue({
 	mounted() {
 		viewport = new Viewport(this.$refs.viewport);
 		viewport.limitFanMods = this.limitFanMods;
+		viewport.setGroundVisible(this.showGround);
 		window.animatorbenchDebug = { viewport, app: this }; // acesso para depuração e testes
 		setToolContext({
 			viewport: () => viewport, prepared: () => prepared, bridge,
@@ -993,6 +996,7 @@ new Vue({
 				show_groups: () => this.setGroupsVisible(true),
 				hide_groups: () => this.setGroupsVisible(false),
 				toggle_grid: () => this.toggleGrid(),
+				toggle_ground: () => { this.showGround = !this.showGround; },
 				toggle_hitboxes: () => { this.showHitboxes = !this.showHitboxes; },
 				toggle_controls: () => { this.showControls = !this.showControls; },
 				fullscreen: () => bridge.window('fullscreen'),
@@ -1128,7 +1132,7 @@ new Vue({
 			try {
 				localStorage.setItem(SETTINGS_KEY, JSON.stringify({
 					rotationSnap: this.rotationSnap, positionSnap: this.positionSnap,
-					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance,
+					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, showGround: this.showGround, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance,
 					panelSizes: this.panelSizes, paletteRecent: this.paletteRecent, timelineView: this.timelineView,
 				}));
 			} catch (e) { /* ignora */ }
@@ -1569,7 +1573,7 @@ new Vue({
 					...(this.selectionSets.length ? [{ id: 'sets', label: 'Conjuntos de seleção', children: this.selectionSets.map((s, i) => F('set_' + s.id, s.name, () => this.selectSet(s, false), true, i < 9 ? 'Alt+' + (i + 1) : '')) }, sep] : []),
 					A('paste', this.clipboardKind === 'modifier' ? 'Colar modificador' : 'Colar keyframes', this.hasClipboard),
 					A('paste_world_pose', 'Colar pose absoluta', this.hasWorldPose), sep,
-					A('toggle_grid', 'Grade'), A('toggle_hitboxes', this.showHitboxes ? 'Esconder hitboxes' : 'Mostrar hitboxes'), A('toggle_controls', this.showControls ? 'Esconder controles' : 'Mostrar controles'),
+					A('toggle_grid', 'Grade'), A('toggle_ground', this.showGround ? 'Esconder chão' : 'Mostrar chão'), A('toggle_hitboxes', this.showHitboxes ? 'Esconder hitboxes' : 'Mostrar hitboxes'), A('toggle_controls', this.showControls ? 'Esconder controles' : 'Mostrar controles'),
 					A('toggle_onion', this.onionEnabled ? 'Desligar onion skin' : 'Ligar onion skin'),
 				] };
 			}

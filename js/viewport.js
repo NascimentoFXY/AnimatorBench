@@ -53,6 +53,8 @@ export class Viewport {
 
 		this.gridGroup = this.createGrid();
 		this.scene.add(this.gridGroup);
+		this.ground = this.createGround();
+		this.scene.add(this.ground);
 
 		this.modelRoot = new THREE.Group();
 		this.scene.add(this.modelRoot);
@@ -83,6 +85,11 @@ export class Viewport {
 		grid.material.transparent = true;
 		grid.material.opacity = 0.9;
 		group.add(grid);
+		// Linhas da grade que caem na borda de um bloco: com o chão ligado saem, para a linha do chão aparecer
+		// (cada volta do GridHelper gera uma linha em X e uma em Z: 4 vértices)
+		const full = [...Array((64 + 1) * 4).keys()];
+		const inner = full.filter(i => (Math.floor(i / 4) - 32 + 8) % 16 !== 0);
+		this.setPixelGridEdges = (on) => grid.geometry.setIndex(on ? null : inner);
 		// Contorno do bloco 16x16
 		const block = new THREE.LineSegments(
 			new THREE.EdgesGeometry(new THREE.PlaneGeometry(16, 16).rotateX(-Math.PI / 2)),
@@ -105,6 +112,67 @@ export class Viewport {
 		north.position.set(0, 0.02, -10);
 		group.add(north);
 		return group;
+	}
+
+	// Chão infinito com linhas a cada bloco (16 px), alinhadas ao contorno do bloco central (-8 a 8).
+	// Um retângulo cobre a tela e cada pixel calcula onde o raio da câmera bate em y = 0: não há borda, e
+	// funciona em perspectiva e na vista ortográfica. Escreve a profundidade, então tapa o que está abaixo.
+	createGround() {
+		const material = new THREE.ShaderMaterial({
+			transparent: true,
+			uniforms: {
+				camWorld: { value: new THREE.Matrix4() }, projInv: { value: new THREE.Matrix4() }, viewProj: { value: new THREE.Matrix4() },
+				fill: { value: new THREE.Color(0x3a404b) }, line: { value: new THREE.Color(0x6a7388) }, opacity: { value: 1 },
+			},
+			vertexShader: 'varying vec2 vNdc; void main() { vNdc = position.xy; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+			fragmentShader: `
+				varying vec2 vNdc;
+				uniform mat4 camWorld, projInv, viewProj;
+				uniform vec3 fill, line;
+				uniform float opacity;
+				const float GROUND_Y = -0.03; // um fio abaixo do zero: a sola encostada no chão não pisca
+				void main() {
+					vec4 onNear = projInv * vec4(vNdc, -1.0, 1.0);
+					vec3 origin = isOrthographic ? (camWorld * vec4(onNear.xyz / onNear.w, 1.0)).xyz : camWorld[3].xyz;
+					vec3 dir = isOrthographic ? -camWorld[2].xyz : mat3(camWorld) * (onNear.xyz / onNear.w);
+					dir = normalize(dir);
+					float t = (GROUND_Y - origin.y) / (abs(dir.y) < 1e-6 ? 1e-6 : dir.y);
+					vec3 hit = origin + dir * t;
+					// Linhas com ~1 pixel; onde os blocos ficam menores que alguns pixels elas somem (sem chiado)
+					vec2 block = (hit.xz - 8.0) / 16.0;
+					vec2 px = max(fwidth(block), 1e-6);
+					vec2 dist = abs(fract(block - 0.5) - 0.5) / px;
+					vec2 on = (1.0 - smoothstep(0.5, 1.5, dist)) * (1.0 - smoothstep(0.02, 0.35, px));
+					if (t <= 0.0 || abs(dir.y) < 1e-6) discard;
+					vec4 clip = viewProj * vec4(hit, 1.0);
+					gl_FragDepth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 0.9999999);
+					float horizon = isOrthographic ? 1.0 : smoothstep(0.0, 0.05, abs(dir.y));
+					gl_FragColor = vec4(mix(fill, line, max(on.x, on.y)), opacity * horizon);
+					#include <colorspace_fragment>
+				}`,
+		});
+		const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+		mesh.frustumCulled = false;
+		mesh.renderOrder = -1;
+		mesh.raycast = () => {};
+		mesh.visible = false;
+		const forward = new THREE.Vector3();
+		mesh.onBeforeRender = (renderer, scene, camera) => {
+			const u = material.uniforms;
+			u.camWorld.value.copy(camera.matrixWorld);
+			u.projInv.value.copy(camera.projectionMatrixInverse);
+			u.viewProj.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+			material.uniformsNeedUpdate = true;
+			// Vista por baixo: quase transparente e sem tapar, para ver a sola dos pés
+			const below = camera.isOrthographicCamera ? camera.getWorldDirection(forward).y > 0 : camera.matrixWorld.elements[13] < 0;
+			u.opacity.value = below ? 0.35 : 1;
+			material.depthWrite = !below;
+		};
+		return mesh;
+	}
+	setGroundVisible(visible) {
+		this.ground.visible = visible;
+		this.setPixelGridEdges(!visible);
 	}
 
 	resize() {

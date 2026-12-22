@@ -101,6 +101,7 @@ export const ACTIONS = [
 	{ id: 'show_groups', label: 'Mostrar todos os grupos do modelo', category: 'Visualizar', default: '' },
 	{ id: 'hide_groups', label: 'Esconder todos os grupos do modelo', category: 'Visualizar', default: '' },
 	{ id: 'toggle_grid', label: 'Alternar grade', category: 'Visualizar', default: 'Shift+G' },
+	{ id: 'toggle_ground', label: 'Mostrar / esconder o chão (grade de 1 bloco)', category: 'Visualizar', default: '' },
 	{ id: 'toggle_hitboxes', label: 'Mostrar / esconder hitboxes (colisão)', category: 'Visualizar', default: 'Shift+H' },
 	{ id: 'toggle_controls', label: 'Mostrar / esconder controles dos bones', category: 'Visualizar', default: 'Shift+C' },
 	{ id: 'frame_selected', label: 'Enquadrar seleção', category: 'Visualizar', default: 'NumpadDecimal' },

@@ -53,6 +53,7 @@
 		<button class="tool" @click="openDialog" :title="'Abrir modelo (' + combo('open_model') + ')'">Abrir</button>
 		<button class="tool" @click="frame" :disabled="!project" :title="'Enquadrar (' + combo('frame_model') + ')'">Enquadrar</button>
 		<button class="tool" :class="{ active: showGrid }" @click="toggleGrid" :title="'Grade (' + combo('toggle_grid') + ')'">Grade</button>
+		<button class="tool" :class="{ active: showGround }" @click="showGround = !showGround" title="Chão infinito, com uma linha a cada bloco (16 px)">Chão</button>
 		<div class="separator"></div>
 		<button class="tool" :class="{ active: tool === 'translate' }" @click="setTool('translate')" :disabled="!project" :title="'Mover bone (' + combo('tool_move') + ')'">✥ Mover <kbd>{{ combo('tool_move') }}</kbd></button>
 		<button class="tool" :class="{ active: tool === 'rotate' }" @click="setTool('rotate')" :disabled="!project" :title="'Girar bone (' + combo('tool_rotate') + ')'">⟳ Girar <kbd>{{ combo('tool_rotate') }}</kbd></button>
