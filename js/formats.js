@@ -136,6 +136,10 @@ function parseBBModel(json, file) {
 			uvWidth: tex.uv_width || resolution.width || 16,
 			uvHeight: tex.uv_height || resolution.height || 16,
 			missing: !(tex.source && tex.source.startsWith('data:')),
+			// Textura animada (quadros empilhados na vertical), mesma velocidade do Blockbench
+			fps: project.modelFormat === 'java_block' ? 1000 / Math.max(16.66, 50 * (tex.frame_time || 1)) : Math.max(1, tex.fps || 7),
+			frameOrderType: tex.frame_order_type || 'loop',
+			frameOrder: tex.frame_order || '',
 		});
 	});
 	const textureIndex = (ref) => {
@@ -161,7 +165,7 @@ function parseBBModel(json, file) {
 			const faces = {};
 			for (const dir of FACE_NAMES) {
 				const f = el.faces && el.faces[dir];
-				if (!f || f.enabled === false) continue;
+				if (!f || f.enabled === false || f.texture === null) continue; // null = face vazia no Blockbench
 				faces[dir] = {
 					uv: Array.isArray(f.uv) ? f.uv.map(Number) : [0, 0, 0, 0],
 					texture: textureIndex(f.texture),
@@ -480,7 +484,7 @@ async function parseJavaBlock(json, file, bridge) {
 			uvWidth: 16,
 			uvHeight: 16,
 			missing: !found,
-			firstFrameOnly: true,
+			fps: 0, // sem o .mcmeta não há velocidade: fica no primeiro quadro
 		});
 	}
 	const missing = project.textures.filter(t => t.missing).length;

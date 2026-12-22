@@ -730,6 +730,7 @@ export class Viewport {
 		this.missingMaterial = new THREE.MeshLambertMaterial({ color: 0x9e9ea8 });
 		this.materials.push(this.missingMaterial);
 		this.textureMaterials = [];
+		this.flipbooks = [];
 		for (const tex of project.textures) {
 			let material;
 			if (tex.dataUrl) {
@@ -739,10 +740,12 @@ export class Viewport {
 				texture.generateMipmaps = false;
 				texture.colorSpace = THREE.SRGBColorSpace;
 				const img = texture.image;
-				// Texturas animadas (faixa vertical): mostra apenas o primeiro quadro
-				if (tex.firstFrameOnly && img.height > img.width && img.height % img.width === 0) {
-					texture.repeat.set(1, img.width / img.height);
-					texture.offset.set(0, 1 - img.width / img.height);
+				// Texturas animadas (faixa vertical): cada face mostra só um quadro da faixa
+				const frames = Math.ceil(tex.uvWidth / tex.uvHeight / (img.width / img.height) - 0.05);
+				if (frames > 1) {
+					texture.repeat.set(1, 1 / frames);
+					texture.offset.set(0, 1 - 1 / frames);
+					this.flipbooks.push({ texture, tex, frames });
 				}
 				tex.pixelWidth = img.width;
 				tex.pixelHeight = img.height;
@@ -753,6 +756,24 @@ export class Viewport {
 			}
 			this.materials.push(material);
 			this.textureMaterials.push(material);
+		}
+	}
+
+	// Quadro das texturas animadas no instante da timeline (mesma conta do Blockbench)
+	setTextureTime(time) {
+		for (const { texture, tex, frames } of this.flipbooks || []) {
+			let frame = Math.floor(Math.max(0, time || 0) * (tex.fps || 0) + 1e-6);
+			if (tex.frameOrderType === 'custom' && tex.frameOrder) {
+				const order = tex.frameOrder.trim().split(/\s+/).map(n => parseInt(n, 10));
+				const at = order[frame % order.length];
+				if (!isNaN(at)) frame = at;
+			} else if (tex.frameOrderType === 'backwards') {
+				frame = frames - (frame % frames) - 1;
+			} else if (tex.frameOrderType === 'back_and_forth') {
+				const span = frames * 2 - 2, k = frame % span;
+				frame = k < frames ? k : span - k;
+			}
+			texture.offset.y = 1 - (frame % frames + 1) / frames;
 		}
 	}
 
