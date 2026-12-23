@@ -396,6 +396,8 @@ new Vue({
 		activeAnimation: -1,
 		time: 0,
 		timelineBones: [],
+		timelineLimit: Number(settings.timelineLimit) || 0, // elementos visíveis na timeline: 0 = todos, -1 = só o selecionado, N = até N
+		timelineRecent: [], // últimos bones selecionados (o mais recente primeiro): quem fica quando há limite
 		hiddenModRows: [], // linhas de modificador escondidas com o × (voltam com "Mostrar todos" ou ao animar o parâmetro)
 		// interface
 		loading: false,
@@ -631,6 +633,22 @@ new Vue({
 		animation() {
 			return this.project && this.activeAnimation >= 0 ? this.project.animations[this.activeAnimation] || null : null;
 		},
+		// Bones da timeline depois do filtro (todos / só o selecionado / até N). Os fixos ficam sempre, fora da conta
+		timelineShown() {
+			const all = this.timelineBones.filter(id => this.boneNames[id] !== undefined && !this.hiddenHelpers.has(id));
+			if (!this.timelineLimit) return all;
+			const selected = this.selectedBones.filter(id => all.includes(id));
+			const recent = this.timelineRecent.filter(id => all.includes(id));
+			const keep = new Set(selected);
+			if (this.timelineLimit < 0) { if (!keep.size && recent.length) keep.add(recent[0]); } // nada selecionado: fica o último
+			else for (const id of [...recent, ...all]) { if (keep.size >= this.timelineLimit) break; if (!this.pinnedBones.includes(id)) keep.add(id); }
+			return all.filter(id => keep.has(id) || this.pinnedBones.includes(id));
+		},
+		timelineLimitOptions() {
+			const list = [2, 3, 5, 8, 12];
+			if (this.timelineLimit > 0 && !list.includes(this.timelineLimit)) list.push(this.timelineLimit);
+			return list.sort((a, b) => a - b);
+		},
 		timelineRows() {
 			const modById = new Map(this.modifiers.map(m => [m.uuid, m]));
 			const animatorOf = (id) => this.animation ? this.animation.animators.find(a => a.target === id) || null : null;
@@ -647,7 +665,7 @@ new Vue({
 				return channels.length ? { target: mod.uuid, name: mod.name, modifier: true, modType: mod.type, animator, channels } : null;
 			};
 			const pinned = this.pinnedBones;
-			const bones = this.timelineBones.filter(id => this.boneNames[id] !== undefined && !this.hiddenHelpers.has(id));
+			const bones = this.timelineShown.slice();
 			// Fixos primeiro (na ordem em que foram fixados)
 			if (pinned.length) bones.sort((a, b) => (pinned.includes(a) ? pinned.indexOf(a) : 1e9) - (pinned.includes(b) ? pinned.indexOf(b) : 1e9));
 			const visible = new Set(bones);
@@ -667,7 +685,7 @@ new Vue({
 			// Modificadores cujo bone não está na timeline, mas que foram mostrados de propósito
 			for (const id of this.timelineBones) {
 				const mod = modById.get(id);
-				if (!mod || placed.has(id)) continue;
+				if (!mod || placed.has(id) || (this.timelineLimit && !visible.has(mod.bone))) continue;
 				const r = modRow(mod);
 				if (r) { rows.push(r); placed.add(id); }
 			}
@@ -751,6 +769,7 @@ new Vue({
 					item('generate_cycle', 'Gerar animação pronta…', hasProject), item('save_to_library', 'Salvar animação na biblioteca', !!this.animation), item('open_anim_library', 'Biblioteca de animações', hasProject), item('toggle_graph', this.timelineView === 'graph' ? 'Voltar para a timeline' : 'Editor de curvas'), sep,
 					item('timeline_show_all', 'Mostrar na timeline todos os bones com keyframes', hasProject),
 					item('timeline_hide_all', 'Esconder todos os bones da timeline', hasProject),
+					item('timeline_only_selected', this.timelineLimit === -1 ? 'Timeline: mostrar todos os elementos' : 'Timeline: ver só o selecionado', hasProject),
 				] },
 				{ id: 'view', label: 'Visualizar', items: [
 					item('frame_model', null, hasProject), item('frame_selected', null, this.selection.length > 0), item('center_selected', null, hasProject), item('toggle_grid'), item('toggle_ground', this.showGround ? 'Esconder chão' : 'Mostrar chão'), item('toggle_hitboxes', this.showHitboxes ? 'Esconder hitboxes' : 'Mostrar hitboxes', hasProject), item('toggle_controls', this.showControls ? 'Esconder controles' : 'Mostrar controles', hasProject), sep,
@@ -782,6 +801,7 @@ new Vue({
 	},
 	watch: {
 		propsTab() { this.saveSettings(); },
+		timelineLimit() { this.saveSettings(); },
 		// Esconder um elemento da timeline tira da seleção os keyframes dele (nada invisível fica selecionado)
 		timelineRows() {
 			if (!this.selectedKeyframes.length) return;
@@ -795,6 +815,8 @@ new Vue({
 		// Selecionar um bone o traz de volta para a timeline (e ele continua lá), inclusive depois de "Esconder todos"
 		selection() {
 			for (const bone of this.selectedBones) this.ensureTimelineBone(bone);
+			const now = this.selectedBones.slice().reverse();
+			if (now.length) this.timelineRecent = [...now, ...this.timelineRecent.filter(id => !now.includes(id))].slice(0, 50);
 			this.updateOnion();
 			this.syncControls();
 			if (this.showMotionPath) this.updateMotionPath();
@@ -995,6 +1017,7 @@ new Vue({
 				next_frame: () => this.stepFrame(1),
 				timeline_show_all: () => this.timelineShowAll(),
 				timeline_hide_all: () => this.timelineHideAll(),
+				timeline_only_selected: () => { this.timelineLimit = this.timelineLimit === -1 ? 0 : -1; },
 				frame_model: () => viewport.frameModel(),
 				expand_groups: () => this.setGroupsOpen(true),
 				collapse_groups: () => this.setGroupsOpen(false),
@@ -1137,7 +1160,7 @@ new Vue({
 			try {
 				localStorage.setItem(SETTINGS_KEY, JSON.stringify({
 					rotationSnap: this.rotationSnap, positionSnap: this.positionSnap,
-					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, showGround: this.showGround, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance,
+					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, showGround: this.showGround, timelineLimit: this.timelineLimit, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance,
 					panelSizes: this.panelSizes, paletteRecent: this.paletteRecent, timelineView: this.timelineView,
 				}));
 			} catch (e) { /* ignora */ }
@@ -1568,6 +1591,11 @@ new Vue({
 					A('add_marker', 'Adicionar marcador', anim), A('set_preview_range', 'Intervalo de preview', anim), A('reverse_keys', 'Inverter trecho', this.selectedKeyframes.length > 1), sep,
 					A('select_all', 'Selecionar todos', anim), A('invert_selection', 'Inverter seleção', anim), sep,
 					A('timeline_show_all', 'Mostrar todos os bones com keyframes'), A('timeline_hide_all', 'Esconder todos os bones'),
+					{ id: 'tl_limit', label: 'Elementos na timeline', children: [
+						F('tl_all', (this.timelineLimit === 0 ? '✓ ' : '') + 'Todos', () => this.setTimelineLimit(0)),
+						F('tl_sel', (this.timelineLimit === -1 ? '✓ ' : '') + 'Só o selecionado', () => this.setTimelineLimit(-1), true, this.combo('timeline_only_selected')),
+						...this.timelineLimitOptions.map(n => F('tl_' + n, (this.timelineLimit === n ? '✓ ' : '') + 'Até ' + n, () => this.setTimelineLimit(n))),
+						F('tl_custom', 'Outro número…', () => this.setTimelineLimit('custom'))] },
 				] };
 			}
 			if (!bone) {
@@ -1752,6 +1780,7 @@ new Vue({
 			this.selectedKeyframes = [];
 			this.time = 0;
 			this.timelineBones = this.animatedBones();
+			if (this.timelineLimit) for (const bone of this.selectedBones) this.ensureTimelineBone(bone); // o filtro segue a seleção
 			this.refreshPose();
 		},
 		// Modificadores IK (e Falso Parente) que uma animação nova herda: os da animação selecionada (de onde você veio; sem
@@ -1898,8 +1927,20 @@ new Vue({
 		},
 		// Mostra só o que tem keyframes nesta animação (bones e modificadores com parâmetros animados)
 		timelineShowAll() {
+			this.timelineLimit = 0;
 			this.timelineBones = this.animatedBones();
 			this.hiddenModRows = [];
+		},
+		// Quantos elementos a timeline mostra: 0 = todos, -1 = só o selecionado, N = até N, 'custom' = pergunta
+		setTimelineLimit(value) {
+			if (value !== 'custom') { this.timelineLimit = Math.round(Number(value)) || 0; return; }
+			this.openToolDialog({
+				title: 'Elementos na timeline',
+				text: 'Quantos elementos aparecem ao mesmo tempo. Ficam os últimos que você selecionou.',
+				fields: [{ key: 'n', label: 'Máximo de elementos', type: 'number', value: this.timelineLimit > 0 ? this.timelineLimit : 4, step: 1, min: 1, max: 200 }],
+				ok: 'Aplicar',
+				run: (v) => { this.timelineLimit = Math.max(1, Math.min(200, Math.round(Number(v.n)) || 1)); },
+			});
 		},
 		timelineHideAll() {
 			this.timelineBones = [];

@@ -787,6 +787,9 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 .timeline-bar .tlb-left, .timeline-bar .tlb-right { flex-wrap: wrap; overflow: visible; row-gap: 4px; flex: 0 1 auto; }
 .timeline-bar .tlb-center { flex: none; }
 .timeline-bar .tlb-right { justify-content: flex-end; margin-left: auto; }
+.timeline-bar .tl-limit select { min-width: 0; width: 80px; height: 28px; padding-left: 6px; }
+@media (max-width: 1500px) { .timeline-bar .tl-limit select { width: 74px; } .timeline-bar .tlb-right .snap select { width: 78px; padding-left: 5px; } .timeline-bar .tlb-right { gap: 4px; } .timeline-bar .tlb-left { gap: 2px; } }
+.timeline-bar .tl-limit.active select { border-color: var(--accent); color: #fff; }
 
 /* Fixar bones, camada de ajuste, transição, arquivo alterado, recuperação */
 .tl-actions { display: inline-flex; gap: 4px; align-items: center; }

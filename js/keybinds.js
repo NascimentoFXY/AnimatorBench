@@ -70,6 +70,7 @@ export const ACTIONS = [
 	{ id: 'flip_z', label: 'Virar keyframes em Z', category: 'Animação', default: '' },
 	{ id: 'timeline_show_all', label: 'Timeline: mostrar todos os bones com keyframes', category: 'Animação', default: '' },
 	{ id: 'timeline_hide_all', label: 'Timeline: esconder todos os bones', category: 'Animação', default: '' },
+	{ id: 'timeline_only_selected', label: 'Timeline: ver só o selecionado / todos', category: 'Animação', default: '' },
 	{ id: 'breakdown', label: 'Intermediária (breakdowner) entre o keyframe anterior e o próximo', category: 'Animação', default: 'Shift+E' },
 	{ id: 'toggle_graph', label: 'Alternar timeline / editor de curvas', category: 'Animação', default: 'Ctrl+Tab' },
 	{ id: 'add_marker', label: 'Adicionar marcador no tempo atual (de novo: remove)', category: 'Animação', default: 'M' },
