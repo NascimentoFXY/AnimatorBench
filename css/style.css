@@ -562,6 +562,9 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 .mirror-pop .pop-row.column { flex-direction: column; align-items: stretch; }
 .mirror-pop .pop-row input[type=checkbox] { width: 18px; height: 18px; }
 .mirror-pop .pop-row input.num { width: 64px; }
+.mirror-pop .mirror-range { display: flex; }
+.mirror-pop .mirror-range .tool { flex: 1 1 auto; padding: 0 6px; white-space: nowrap; }
+.mirror-pop .hint { color: var(--text-dim); font-size: 11px; }
 .mirror-pop .pop-sep { height: 1px; background: var(--border); }
 /* Tocar junto (lista de animações) */
 .anim-list li .anim-play { margin-left: auto; flex: none; display: inline-flex; padding: 0; border: 0; background: none; color: var(--text-dim); cursor: pointer; opacity: .55; }

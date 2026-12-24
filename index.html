@@ -104,7 +104,13 @@
 				<label class="pop-row" v-if="mirrorPhaseMode === 'custom'"><span>Atraso (%)</span><input type="number" class="num" min="0" max="99" step="1" v-model.number="mirrorPhaseCustom"></label>
 				<div class="pop-sep"></div>
 				<div class="pop-row column">
-					<button class="tool small" :disabled="!selection.length || !animation" @click="mirrorWithOffset(); mirrorMenuOpen = false" :title="'Copia toda a animação dos bones selecionados para o outro lado, espelhada e com a defasagem acima (' + combo('mirror_offset') + ')'">⇋ Copiar animação dos selecionados para o outro lado</button>
+					<span title="Os keyframes dos bones selecionados vão espelhados (com a defasagem acima) no lugar dos keyframes do outro lado">Substituir os keyframes do outro lado</span>
+					<span class="seg-toggle mirror-range">
+						<button class="tool small" :disabled="!selection.length || !animation" @click="mirrorReplace('before'); mirrorMenuOpen = false" title="Troca do início até o ponteiro; o que vem depois fica como está">◂ Daqui para trás</button>
+						<button class="tool small" :disabled="!selection.length || !animation" @click="mirrorReplace('all'); mirrorMenuOpen = false" :title="'Troca a animação inteira (' + combo('mirror_offset') + ')'">Todos</button>
+						<button class="tool small" :disabled="!selection.length || !animation" @click="mirrorReplace('after'); mirrorMenuOpen = false" title="Troca do ponteiro até o fim; o que vem antes fica como está">Daqui para frente ▸</button>
+					</span>
+					<small class="hint">{{ selection.length ? 'Ponteiro em ' + formatTime(time) + '. Deixe selecionado só o lado já animado.' : 'Selecione os bones do lado já animado.' }}</small>
 				</div>
 			</div>
 		</div>

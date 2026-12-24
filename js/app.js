@@ -91,6 +91,46 @@ Vue.component('outliner-node', {
 });
 
 const round = (n) => Math.round(n * 10000) / 10000;
+const MIRROR_CHANNELS = ['rotation', 'position', 'scale', 'adjust'];
+// Valor com o sinal trocado; Molang vira -(expr), e -(expr) volta a ser expr
+function negateValue(v) {
+	if (typeof v === 'number') return v === 0 ? 0 : -v;
+	const s = String(v).trim();
+	if (s === '' || s === '0') return v;
+	const n = Number(s);
+	if (Number.isFinite(n)) return n === 0 ? 0 : -n;
+	if (s.startsWith('-(') && s.endsWith(')')) {
+		let depth = 0, i = 1;
+		for (; i < s.length; i++) { if (s[i] === '(') depth++; else if (s[i] === ')' && --depth === 0) break; }
+		if (i === s.length - 1) return s.slice(2, -1); // os parênteses envolvem a expressão inteira
+	}
+	return '-(' + s + ')';
+}
+// Keyframe que não muda a curva do canal (list, em ordem) no tempo t; sem keyframes, o repouso
+function curveKeyframe(anim, list, channel, t, rest) {
+	const same = list.find(k => Math.abs(k.time - t) < 1e-4);
+	if (same) return same;
+	const point = (v) => ({ x: v[0], y: v[1], z: v[2] });
+	if (!list.length) return { uuid: '', channel, time: t, interpolation: 'linear', dataPoints: [point(rest)] };
+	const curve = prepareAnimation({ ...anim, animators: [{ target: '', keyframes: list }] }).tracks[0].channels[channel];
+	const i = list.findIndex(k => k.time > t), next = list[i], prev = i < 0 ? list[list.length - 1] : list[i - 1];
+	const v = sampleChannel(curve, t);
+	const values = ['x', 'y', 'z'].map((a, k) => {
+		const p = prev && prev.dataPoints[prev.dataPoints.length - 1][a], n = next && next.dataPoints[0][a];
+		if (isMolangText(p) && (!next || p === n || prev.interpolation === 'step')) return p;
+		if (!prev && isMolangText(n)) return n;
+		return round(v[k]);
+	});
+	const kf = { uuid: '', channel, time: t, interpolation: prev ? prev.interpolation : 'linear', dataPoints: [point(values)] };
+	if (prev && next && prev.interpolation !== 'step' && (prev.interpolation === 'bezier' || next.interpolation === 'bezier')) {
+		// Alças na inclinação da curva, para o corte não criar uma parada
+		const h = 1e-3, a = sampleChannel(curve, t - h), b = sampleChannel(curve, t + h), slope = v.map((_, k) => (b[k] - a[k]) / (2 * h));
+		const l = (t - prev.time) / 3, r = (next.time - t) / 3;
+		kf.interpolation = 'bezier';
+		kf.bezier = { lt: [-l, -l, -l], lv: slope.map(s => round(-s * l)), rt: [r, r, r], rv: slope.map(s => round(s * r)) };
+	}
+	return kf;
+}
 // Trechos com interpolação Bézier viram keyframes lineares (1 por quadro) para exportar ao Bedrock
 function bakeBezierForBedrock(animations) {
 	let count = 0;
@@ -254,7 +294,6 @@ new Vue({
 		clipboardKind: null, // 'keyframes' | 'modifier': o que o Ctrl+V cola (o último copiado)
 		hasWorldPose: false, // há pose absoluta copiada (Ctrl+Shift+C)
 		addModifierOpen: false,
-		mirrorOffset: 0.5, // fração da duração usada em "Espelhar com offset"
 		poseTick: 0, // muda a cada pose aplicada (para mostrar ângulos atuais no painel)
 		rotationMode: settings.rotationMode === 'quaternion' ? 'quaternion' : 'euler',
 		onionEnabled: false,
@@ -584,7 +623,7 @@ new Vue({
 					item('cycle_interpolation', null, this.selectedKeyframes.length > 0),
 					item('reset_keyframes', null, !!this.selectedBone || this.selectedKeyframes.length > 0), item('reset_rotation', null, !!this.selectedBone), item('reset_position', null, !!this.selectedBone), item('reset_scale', null, !!this.selectedBone), sep,
 					item('toggle_rotation_mode', this.rotationMode === 'euler' ? 'Prévia de rotação: quaternion (caminho curto)' : 'Prévia de rotação: Euler (igual ao Minecraft)'),
-					item('mirror_offset', null, !!this.animation && this.selection.length > 0), item('mirror_ik_target', 'Espelhar alvo do IK (daqui até o fim)', !!this.animation && this.selection.length > 0), item('mirror_ik_target_all', 'Espelhar alvo do IK (animação inteira)', !!this.animation && this.selection.length > 0),
+					item('mirror_offset', null, !!this.animation && this.selection.length > 0), item('mirror_after', null, !!this.animation && this.selection.length > 0), item('mirror_before', null, !!this.animation && this.selection.length > 0), item('mirror_ik_target', 'Espelhar alvo do IK (daqui até o fim)', !!this.animation && this.selection.length > 0), item('mirror_ik_target_all', 'Espelhar alvo do IK (animação inteira)', !!this.animation && this.selection.length > 0),
 					item('bake_rotations', null, !!this.animation),
 					item('bake_modifiers', null, !!this.animation && this.modifiers.some(m => m.enabled)), sep,
 					item('breakdown', 'Intermediária (breakdowner)', !!this.animation && this.selectedBones.length > 0), item('set_bezier', 'Interpolação Bézier', this.selectedKeyframes.length > 0),
@@ -842,7 +881,9 @@ new Vue({
 				toggle_space: () => { this.space = this.space === 'local' ? 'world' : 'local'; },
 				toggle_mirror: () => { this.autoMirror = !this.autoMirror; this.flash(this.autoMirror ? 'Espelhamento automático ligado.' : 'Espelhamento automático desligado.', 'info'); },
 				toggle_onion: () => this.toggleOnion(),
-				mirror_offset: () => this.mirrorWithOffset(),
+				mirror_offset: () => this.mirrorReplace('all'),
+				mirror_after: () => this.mirrorReplace('after'),
+				mirror_before: () => this.mirrorReplace('before'),
 				mirror_ik_target: () => this.mirrorSelectedIKTarget(false),
 				mirror_ik_target_all: () => this.mirrorSelectedIKTarget(true),
 				select_parent: () => this.selectParent(null),
@@ -1468,7 +1509,7 @@ new Vue({
 				A('grab', 'Mover com o mouse'), A('select_parent', 'Selecionar bone pai'), sep,
 				A('copy_world_pose', 'Copiar pose absoluta'), A('paste_world_pose', 'Colar pose absoluta', this.hasWorldPose),
 				A('copy', 'Copiar keyframes', keys), A('paste', this.clipboardKind === 'modifier' ? 'Colar modificador nos bones' : 'Colar keyframes', this.hasClipboard), sep,
-				A('mirror_offset', 'Espelhar para o outro lado (meio ciclo)', anim), interp, sep,
+				{ id: 'mirror_replace', label: 'Substituir o outro lado', children: [A('mirror_offset', 'Animação inteira', anim), A('mirror_after', 'Daqui para frente', anim), A('mirror_before', 'Daqui para trás', anim)] }, interp, sep,
 				{ id: 'poses', label: 'Poses', children: [F('pose_save', 'Salvar pose…', () => this.savePose(this.poseScope)), ...this.shownPoses.slice(0, 12).map(p => F('pose_' + p.id, 'Aplicar: ' + p.name, () => this.applyPose(p, false)))] },
 				A('add_selection_set', 'Criar conjunto de seleção'), A('toggle_motion_path', this.showMotionPath ? 'Esconder caminho de movimento' : 'Caminho de movimento'), sep,
 				...this.modGroups.map(modMenu),
@@ -2373,19 +2414,10 @@ new Vue({
 			}
 			list = list.filter(e => ['position', 'rotation', 'adjust'].includes(e.kf.channel));
 			if (!list.length) { this.flash('Selecione keyframes de rotação ou posição (ou um bone com keyframe no tempo atual) para virar.'); return; }
-			const neg = (v) => {
-				if (typeof v === 'number') return v === 0 ? 0 : -v;
-				const s = String(v).trim();
-				if (s === '' || s === '0') return v;
-				const n = Number(s);
-				if (Number.isFinite(n)) return n === 0 ? 0 : -n;
-				const m = s.match(/^-\((.*)\)$/);
-				return m ? m[1] : '-(' + s + ')';
-			};
 			this.pushUndo();
 			for (const { kf } of list) {
 				const flipAxes = kf.channel === 'position' ? [i] : [0, 1, 2].filter(k => k !== i);
-				for (const dp of kf.dataPoints) for (const k of flipAxes) { const key = 'xyz'[k]; dp[key] = neg(dp[key]); }
+				for (const dp of kf.dataPoints) for (const k of flipAxes) { const key = 'xyz'[k]; dp[key] = negateValue(dp[key]); }
 			}
 			this.flash(list.length + ' keyframe(s) virado(s) em ' + axis.toUpperCase() + '.', 'info');
 			this.refreshPose();
@@ -2631,65 +2663,104 @@ new Vue({
 			if (this.mirrorPhaseMode === 'custom') return ((Number(this.mirrorPhaseCustom) || 0) / 100 % 1 + 1) % 1;
 			return 0;
 		},
-		// Copia as animações dos bones selecionados para o outro lado, espelhadas e deslocadas
-		// no tempo (fração da duração, com volta ao início). 50% = ciclo de caminhada.
-		mirrorWithOffset(fraction) {
-			if (!this.animation) { this.flash('Selecione uma animação.'); return; }
-			const frac = fraction == null ? this.mirrorPhase() : fraction;
-			const sel = this.selectedBones.length ? this.selectedBones : [...new Set(this.selectedKeyframeObjects.map(e => e.animator.target))];
+		// Substitui os keyframes do outro lado pelo espelho dos bones selecionados, com a defasagem do menu.
+		// range: 'all' (animação inteira), 'after' (do ponteiro até o fim) ou 'before' (do início até o ponteiro).
+		// O que fica fora do trecho não é tocado; no ponteiro entra um keyframe com o valor do espelho ali.
+		mirrorReplace(range = 'all') {
+			const anim = this.animation, eps = 1e-4;
+			if (!anim) { this.flash('Selecione uma animação.'); return; }
+			const L = anim.length || 0;
+			if (L <= 0) { this.flash('A animação precisa ter duração.'); return; }
+			const helpers = this.selection.filter(id => this.mirrorHelperOf(id)); // alvo/pole de IK
+			let sel = [...new Set([...this.selectedBones, ...helpers])];
+			if (!sel.length) sel = [...new Set(this.selectedKeyframeObjects.map(e => e.animator.target))];
 			const sources = sel.filter(b => { const o = this.mirrorPartner(b); return o && !sel.includes(o); });
 			if (!sources.length) {
 				this.flash(sel.some(b => this.mirrorPartner(b)) ? 'Selecione só um dos lados (o que já está animado).' : 'Selecione um bone com par left/right (ex.: leg_left).');
 				return;
 			}
-			const anim = this.animation;
-			const L = anim.length || 0;
-			if (L <= 0) { this.flash('A animação precisa ter duração.'); return; }
+			const from = Math.min(this.snapTime(this.time), L);
+			if ((range === 'after' && from < eps) || (range === 'before' && from > L - eps)) range = 'all';
 			const fps = anim.snapping || 24;
-			const off = Math.round(((frac % 1 + 1) % 1) * L * fps) / fps;
-			this.playing = false;
-			this.pushUndo();
-			const wrap = (t) => { let x = (t + off) % L; if (x < 0) x += L; return Math.abs(x - L) < 1e-4 ? 0 : x; };
-			let written = 0;
-			const created = [];
+			const off = Math.round(this.mirrorPhase() * L * fps) / fps % L;
+			const wrap = (t) => { const x = ((t + off) % L + L) % L; return Math.abs(x - L) < eps ? 0 : x; };
+			const at = (kf, time) => { const c = JSON.parse(JSON.stringify(kf)); c.time = time; return c; };
+			const outside = (t) => range === 'after' ? t < from - eps : range === 'before' ? t > from + eps : false;
+			const isText = (kf) => kf.dataPoints.some(p => isMolangText(p.x) || isMolangText(p.y) || isMolangText(p.z));
+			const plans = [];
+			let animated = false, skipped = 0;
 			for (const src of sources) {
-				const animator = this.getAnimator(src, false);
-				if (!animator || !animator.keyframes.length) continue;
 				const other = this.mirrorPartner(src);
-				const track = prepared && prepared.tracks.find(t => t.target === src);
-				const dst = this.getAnimator(other, true);
-				for (const channel of ['rotation', 'position', 'scale']) {
-					const kfs = animator.keyframes.filter(k => k.channel === channel);
-					if (!kfs.length) continue;
-					const numeric = kfs.every(k => { const dp = k.dataPoints[0] || {}; return [dp.x, dp.y, dp.z].every(v => Number.isFinite(Number(v))); });
-					if (!numeric) continue; // expressões Molang ficam de fora
-					const out = new Map();
-					const put = (t, values, interpolation) => {
-						const key = Math.round(t * fps);
-						out.set(key, { uuid: uuid(), channel, time: round(t), interpolation,
-							dataPoints: [(v => ({ x: round(v[0]), y: round(v[1]), z: round(v[2]) }))(this.mirrorValuesFor(src, other, channel, values))] });
-					};
-					for (const k of kfs) {
-						if (Math.abs(k.time - L) < 1e-4 && off > 0) continue; // o fim do ciclo é o mesmo que o início
-						const dp = k.dataPoints[0];
-						put(wrap(k.time), [dp.x, dp.y, dp.z].map(Number), k.interpolation);
+				const srcAnimator = this.getAnimator(src, false), dstAnimator = this.getAnimator(other, false);
+				if (!srcAnimator || !srcAnimator.keyframes.some(k => MIRROR_CHANNELS.includes(k.channel))) continue;
+				animated = true;
+				for (const channel of MIRROR_CHANNELS) {
+					const own = (a) => (a ? a.keyframes.filter(k => k.channel === channel && k.dataPoints.length) : []).sort((p, q) => p.time - q.time);
+					const kfs = own(srcAnimator), old = own(dstAnimator);
+					if (!kfs.length && !old.length) continue;
+					// Molang depende do tempo da animação: não dá para atrasar a expressão
+					if (off > 0 && kfs.some(isText)) { skipped++; continue; }
+					const rest = channel === 'scale' ? [1, 1, 1] : [0, 0, 0];
+					const curve = (list, t) => curveKeyframe(anim, list, channel, t, rest);
+					let keys = [];
+					if (!off) keys = kfs.map(k => at(k, k.time));
+					else if (kfs.length) {
+						const start = kfs.some(k => k.time < eps);
+						for (const k of kfs) {
+							if (k.time > L + eps || (start && k.time > L - eps)) continue; // o fim do ciclo é o mesmo que o início
+							keys.push(at(k, wrap(k.time)));
+						}
+						// Pontas do ciclo: valor da curva original no ponto que caiu no início/fim
+						const seam = curve(kfs, L - off);
+						if (!keys.some(k => k.time < eps)) keys.push(at(seam, 0));
+						keys.push(at(seam, L));
 					}
-					// Pontas do ciclo: valor da curva original no ponto que caiu no início/fim
-					if (off > 0 && track && track.channels[channel]) {
-						const v = sampleChannel(track.channels[channel], L - off);
-						if (v && !out.has(0)) put(0, v, 'linear');
-						if (v) put(L, v, 'linear');
+					keys = keys.filter(k => !outside(k.time));
+					if (range !== 'all' && !keys.some(k => Math.abs(k.time - from) < eps)) keys.push(at(curve(kfs, ((from - off) % L + L) % L), from));
+					for (const k of keys) {
+						k.uuid = uuid();
+						k.time = round(k.time);
+						k.dataPoints = k.dataPoints.map(p => { const [x, y, z] = this.mirrorPoint(src, other, channel, [p.x, p.y, p.z]); return { ...p, x, y, z }; });
+						if (k.bezier) { k.bezier.lv = this.mirrorValues(channel, k.bezier.lv); k.bezier.rv = this.mirrorValues(channel, k.bezier.rv); }
 					}
-					dst.keyframes = dst.keyframes.filter(k => k.channel !== channel).concat([...out.values()]);
-					written += out.size;
-					created.push(...out.values());
+					const kept = old.filter(k => outside(k.time));
+					// Sem keyframe do lado que fica: prende a ponta, senão o valor do ponteiro valeria ali também
+					if (range !== 'all' && !kept.length) { const edge = range === 'after' ? 0 : L; const k = at(curve(old, edge), edge); k.uuid = uuid(); kept.push(k); }
+					plans.push({ other, channel, keys, kept });
 				}
-				this.ensureTimelineBone(other);
 			}
-			if (!written) { this.flash('Os bones selecionados não têm keyframes para espelhar.'); return; }
-			this.selectedKeyframes = created.map(k => k.uuid);
+			const molang = skipped ? ' ' + skipped + ' canal(is) com Molang ficaram de fora: não dá para atrasar uma expressão (use Defasagem Off).' : '';
+			if (!plans.length) { this.flash(animated && skipped ? 'Nada foi trocado.' + molang : 'Os bones selecionados não têm keyframes para espelhar.'); return; }
+			this.playing = false;
+			this.pushUndo('Substituir outro lado' + ({ after: ' (daqui para frente)', before: ' (daqui para trás)' }[range] || ''));
+			for (const p of plans) {
+				const dst = this.getAnimator(p.other, true);
+				dst.keyframes = dst.keyframes.filter(k => k.channel !== p.channel).concat(p.kept, p.keys);
+				this.ensureTimelineBone(p.other);
+			}
+			this.selectedKeyframes = plans.flatMap(p => p.keys.map(k => k.uuid));
+			if (range !== 'all') this.time = from;
 			this.refreshPose();
-			this.flash(written + ' keyframes espelhados para o outro lado com offset de ' + Math.round(frac * 100) + '% (' + this.formatTime(off) + ').', 'info');
+			// Trecho parcial num loop: avisa se o outro lado deixou de emendar
+			const open = range !== 'all' && anim.loop === 'loop' && plans.some(p => {
+				const track = prepared && prepared.tracks.find(t => t.target === p.other), ch = track && track.channels[p.channel];
+				const a = ch && sampleChannel(ch, 0), b = ch && sampleChannel(ch, L);
+				return a && a.some((v, i) => Math.abs(v - b[i]) > 0.01);
+			});
+			const where = range === 'after' ? ' de ' + this.formatTime(from) + ' até o fim' : range === 'before' ? ' do início até ' + this.formatTime(from) : ' na animação inteira';
+			this.flash('Outro lado substituído' + where + ': ' + this.selectedKeyframes.length + ' keyframe(s)' + (off ? ', defasagem de ' + this.formatTime(off) : '') + '.' + (open ? ' O começo e o fim do outro lado ficaram diferentes: o loop não emenda.' : '') + molang, 'info');
+		},
+		// Ponto espelhado que aceita Molang: a expressão entra com o sinal trocado (e o repouso do alvo de IK somado)
+		mirrorPoint(src, dst, channel, v) {
+			if (!v.some(isMolangText)) return this.mirrorValuesFor(src, dst, channel, v.map(Number)).map(round);
+			const base = this.mirrorValuesFor(src, dst, channel, [0, 0, 0]);
+			const nums = this.mirrorValuesFor(src, dst, channel, v.map(x => (isMolangText(x) ? 0 : Number(x))));
+			const one = this.mirrorValuesFor(src, dst, channel, [1, 1, 1]);
+			return v.map((x, i) => {
+				if (!isMolangText(x)) return round(nums[i]);
+				const text = one[i] < base[i] ? negateValue(x) : x;
+				return Math.abs(base[i]) > 1e-6 ? round(base[i]) + ' + ' + text : text;
+			});
 		},
 		stepFrame(direction) {
 			const fps = (this.animation && this.animation.snapping) || 24;
