@@ -155,6 +155,7 @@ export function sampleChannel(keyframes, time) {
 export function applyAnimation(prepared, time, viewport) {
 	viewport.resetPose();
 	viewport.poseTime = time;
+	if (viewport.modeling) return; // modo Modelar: sempre a pose de repouso, sem animação nem modificadores
 	if (viewport.setTextureTime) viewport.setTextureTime(time); // texturas animadas seguem a timeline
 	viewport.preparedAnimation = prepared; // os modificadores leem dela os parâmetros animados
 	viewport.adjustValues = new Map(); // canal "Ajuste": rotação somada depois dos modificadores

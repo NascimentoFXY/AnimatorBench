@@ -42,6 +42,21 @@ export const ACTIONS = [
 	{ id: 'toggle_mirror', label: 'Alternar espelhamento automático left / right', category: 'Ferramentas', default: '' },
 	{ id: 'toggle_onion', label: 'Alternar onion skin', category: 'Animação', default: 'O' },
 
+	{ id: 'toggle_modeling', label: 'Alternar modo Animar / Modelar', category: 'Ferramentas', default: 'Tab' },
+	// mode: 'model' = só vale no modo Modelar (pode repetir tecla do modo Animar)
+	{ id: 'model_pivot', label: 'Ferramenta Pivô (a geometria não se move)', category: 'Modelar', default: 'P', mode: 'model' },
+	{ id: 'model_center_pivot', label: 'Centralizar pivô na geometria', category: 'Modelar', default: 'Shift+P', mode: 'model' },
+	{ id: 'model_center_pivot_box', label: 'Pivô no centro da caixa da geometria', category: 'Modelar', default: '', mode: 'model' },
+	{ id: 'model_center_pivot_base', label: 'Pivô na base da geometria', category: 'Modelar', default: '', mode: 'model' },
+	{ id: 'model_add_cube', label: 'Novo cubo', category: 'Modelar', default: 'Ctrl+N', mode: 'model' },
+	{ id: 'model_add_group', label: 'Novo bone', category: 'Modelar', default: 'Ctrl+G', mode: 'model' },
+	{ id: 'model_group', label: 'Agrupar a seleção em um bone', category: 'Modelar', default: 'Ctrl+Shift+G', mode: 'model' },
+	{ id: 'model_ungroup', label: 'Desagrupar bone', category: 'Modelar', default: 'Ctrl+Shift+U', mode: 'model' },
+	{ id: 'model_rename', label: 'Renomear', category: 'Modelar', default: 'F2', mode: 'model' },
+	{ id: 'model_flip_x', label: 'Espelhar modelo em X', category: 'Modelar', default: '', mode: 'model' },
+	{ id: 'model_flip_y', label: 'Espelhar modelo em Y', category: 'Modelar', default: '', mode: 'model' },
+	{ id: 'model_flip_z', label: 'Espelhar modelo em Z', category: 'Modelar', default: '', mode: 'model' },
+
 	{ id: 'add_keyframe', label: 'Adicionar keyframe', category: 'Animação', default: 'Q' },
 	{ id: 'add_keyframe_column', label: 'Adicionar coluna de keyframes (todos os bones visíveis na timeline)', category: 'Animação', default: 'Shift+Q' },
 	{ id: 'select_keyframe_column', label: 'Selecionar coluna de keyframes (visíveis na timeline)', category: 'Animação', default: 'Shift+A' },

@@ -16,6 +16,7 @@ import { installMolangAutocomplete } from './molang-autocomplete.js';
 import { MolangField } from './molang-field.js';
 import { buildStyleSkill } from './stylegen.js';
 import { toolData, toolComputed, toolMethods, setToolContext } from './tools.js';
+import { modelingData, modelingComputed, modelingMethods, setModelContext, modelData } from './modeling.js';
 import { ACTIONS, loadKeybinds, saveKeybinds, defaultKeybinds, eventToCombo, formatCombo } from './keybinds.js';
 
 const bridge = window.animatorbench;
@@ -34,7 +35,7 @@ let viewport = null;
 let prepared = null;
 // Conteúdo de cada projeto no último salvamento/abertura (para saber se há alterações não salvas)
 const savedContent = new WeakMap();
-const projectContent = (p) => JSON.stringify({ animations: p.animations, hitboxes: p.hitboxes || {}, controls: p.controls || {} });
+const projectContent = (p) => JSON.stringify({ animations: p.animations, hitboxes: p.hitboxes || {}, controls: p.controls || {}, model: p.modelRev || 0 });
 let modifierClipboard = null; // modificador copiado (Ctrl+C com o card focado), colado em outros bones
 let keyframeClipboard = null; // keyframes copiados (Ctrl+C) // animação preparada (fora da reatividade do Vue)
 let parentGroupOf = new Map(); // uuid do elemento -> uuid do grupo pai
@@ -61,18 +62,25 @@ Vue.component('outliner-node', {
 		// Guardado no próprio nó: recolher/expandir todos funciona e o estado sobrevive à troca de aba
 		open() { return this.node.open !== false; },
 		icon() {
-			return { group: 'folder', cube: 'cube', mesh: 'mesh' }[this.node.kind] || 'cube';
+			return { group: 'folder', cube: 'cube', mesh: 'mesh', point: 'point' }[this.node.kind] || 'cube';
 		},
+		ui() { return this.$root; },
+		dropClass() { const d = this.ui.modelDrop; return d && d.id === this.node.uuid ? 'drop-' + d.where : ''; },
 	},
 	template: `
-		<li>
-			<div class="outliner-row" :class="{ selected: selected === node.uuid, 'multi-selected': selected !== node.uuid && selection && selection.includes(node.uuid), hidden: !node.visible }"
+		<li v-if="node.kind !== 'point' || ui.modeling">
+			<div class="outliner-row" :draggable="ui.modeling && ui.modelRenaming !== node.uuid"
+				@dragstart="ui.modelDragRow(node, $event)" @dragover="ui.modelOverRow(node, $event)" @drop="ui.modelDropRow(node, $event)" @dragend="ui.modelDrag = ui.modelDrop = null"
+				@dblclick="ui.modeling && (ui.modelRenaming = node.uuid)" @contextmenu.prevent="ui.openOutlinerMenu(node.uuid, $event)"
+				:class="[dropClass, { selected: selected === node.uuid, 'multi-selected': selected !== node.uuid && selection && selection.includes(node.uuid), hidden: !node.visible }]"
 				:style="{ paddingLeft: (6 + depth * 14) + 'px' }"
 				@click="$emit('select', node.uuid, $event)">
 				<span class="twisty" v-if="node.kind === 'group'" @click.stop="$set(node, 'open', !open)">{{ open ? '▾' : '▸' }}</span>
 				<span class="twisty" v-else></span>
 				<span class="node-icon" :class="'icon-' + icon"></span>
-				<span class="node-name">{{ node.name }}</span>
+				<input v-if="ui.modelRenaming === node.uuid" class="rename" type="text" :value="node.name" spellcheck="false" @click.stop @dblclick.stop @mousedown.stop
+					@keydown.enter="$event.target.blur()" @keydown.esc="$event.target.value = node.name; $event.target.blur()" @blur="ui.modelRename(node.uuid, $event.target.value)">
+				<span v-else class="node-name">{{ node.name }}</span>
 				<span class="eye" :title="node.visible ? 'Ocultar' : 'Mostrar'" @click.stop="$emit('toggle-visibility', node)">{{ node.visible ? '●' : '○' }}</span>
 			</div>
 			<ul v-if="node.kind === 'group' && open">
@@ -197,6 +205,7 @@ new Vue({
 	el: '#app',
 	data: {
 		...toolData(settings),
+		...modelingData(settings),
 		// abas
 		tabs: [newTab()],
 		activeTab: 0,
@@ -288,6 +297,7 @@ new Vue({
 	},
 	computed: {
 		...toolComputed,
+		...modelingComputed,
 		// Valor do dropdown de interpolação: o comum aos keyframes selecionados ('' se forem misturados)
 		// ou, sem seleção, o dos keyframes novos
 		interpolationValue() {
@@ -301,7 +311,7 @@ new Vue({
 		},
 		// Abas do editor de propriedades (como as do Blender): só as que valem para a seleção
 		limitFanMods() {
-			if (!this.showLimitFans || !this.project) return [];
+			if (!this.showLimitFans || !this.project || this.modeling) return [];
 			const bones = new Set(this.selectedBones);
 			return this.modifiers.filter(m => m.type === 'limitrot' && m.enabled && (m.useX || m.useY || m.useZ) && (bones.has(m.bone) || this.focusedMod === m.uuid));
 		},
@@ -553,6 +563,7 @@ new Vue({
 					item('paste_world_pose_range', 'Colar pose absoluta nos quadros dos keyframes selecionados', this.hasWorldPose && this.selectedKeyframes.length > 1),
 				] },
 				{ id: 'tools', label: 'Ferramentas', items: [
+					item('toggle_modeling', this.modeling ? 'Voltar para o modo Animar' : 'Modelar (editar o modelo)', this.canModel), sep,
 					item('tool_move', 'Mover'), item('tool_rotate', 'Girar'), item('tool_scale', 'Redimensionar'), sep,
 					item('grab', null, !!this.selectedBone),
 					item('toggle_space', this.space === 'local' ? 'Usar eixos globais' : 'Usar eixos locais'),
@@ -562,7 +573,12 @@ new Vue({
 					item('toggle_onion', this.onionEnabled ? 'Desligar onion skin' : 'Ligar onion skin', !!this.project), sep,
 					item('add_selection_set', 'Criar conjunto de seleção', this.selectedBones.length > 0), item('save_pose', 'Salvar pose na biblioteca', hasProject),
 				] },
-				{ id: 'animation', label: 'Animação', items: [
+				...(this.modeling ? [{ id: 'model', label: 'Modelo', items: [
+					item('model_add_cube', 'Novo cubo'), item('model_add_group', 'Novo bone'), sep,
+					item('model_center_pivot', 'Centralizar pivô', !!this.modelNode), item('model_center_pivot_box', 'Pivô no centro da caixa da geometria', !!this.modelNode), item('model_center_pivot_base', 'Pivô na base da geometria', !!this.modelNode), sep,
+					item('model_group', 'Agrupar em um bone', !!this.modelNode), item('model_ungroup', 'Desagrupar', !!this.modelNode && this.modelNode.kind === 'group'), item('duplicate', 'Duplicar', !!this.modelNode), item('model_rename', 'Renomear', !!this.modelNode), item('delete_keyframes', 'Excluir', !!this.modelNode), sep,
+					item('model_flip_x', 'Espelhar em X', !!this.modelNode), item('model_flip_y', 'Espelhar em Y', !!this.modelNode), item('model_flip_z', 'Espelhar em Z', !!this.modelNode),
+				] }] : [{ id: 'animation', label: 'Animação', items: [
 					item('new_animation', 'Nova animação', hasProject), item('duplicate_animation', 'Duplicar animação', !!this.animation), item('play', null, !!this.animation), sep,
 					item('prev_frame'), item('next_frame'), item('prev_keyframe'), item('next_keyframe'), item('goto_start'), item('goto_end'), sep, item('flip_x', null, !!this.animation), item('flip_y', null, !!this.animation), item('flip_z', null, !!this.animation), sep,
 					item('cycle_interpolation', null, this.selectedKeyframes.length > 0),
@@ -582,7 +598,7 @@ new Vue({
 					item('timeline_show_all', 'Mostrar na timeline todos os bones com keyframes', hasProject),
 					item('timeline_hide_all', 'Esconder todos os bones da timeline', hasProject),
 					item('timeline_only_selected', this.timelineLimit === -1 ? 'Timeline: mostrar todos os elementos' : 'Timeline: ver só o selecionado', hasProject),
-				] },
+				] }]),
 				{ id: 'view', label: 'Visualizar', items: [
 					item('frame_model', null, hasProject), item('frame_selected', null, this.selection.length > 0), item('center_selected', null, hasProject), item('toggle_grid'), item('toggle_ground', this.showGround ? 'Esconder chão' : 'Mostrar chão'), item('toggle_hitboxes', this.showHitboxes ? 'Esconder hitboxes' : 'Mostrar hitboxes', hasProject), item('toggle_controls', this.showControls ? 'Esconder controles' : 'Mostrar controles', hasProject), sep,
 					item('expand_groups', 'Expandir todos os grupos', hasGroups), item('collapse_groups', 'Recolher todos os grupos', hasGroups), item('show_groups', 'Mostrar todos os grupos', hasGroups), item('hide_groups', 'Esconder todos os grupos', hasGroups), sep,
@@ -606,7 +622,8 @@ new Vue({
 			for (const a of ACTIONS) {
 				const combo = this.keybinds[a.id];
 				if (!combo) continue;
-				if (seen[combo]) { result[a.id] = seen[combo]; result[seen[combo]] = a.id; } else seen[combo] = a.id;
+				const key = (a.mode || '') + combo; // cada modo tem os seus atalhos
+				if (seen[key]) { result[a.id] = seen[key]; result[seen[key]] = a.id; } else seen[key] = a.id;
 			}
 			return result;
 		},
@@ -621,11 +638,14 @@ new Vue({
 			const keep = this.selectedKeyframes.filter(id => visible.has(id));
 			if (keep.length !== this.selectedKeyframes.length) this.selectedKeyframes = keep;
 		},
-		selectedBone(uuid) {
-			viewport.attachGizmo(uuid);
+		selectedBone() {
+			this.attachGizmo();
 		},
+		modelSnap() { this.saveSettings(); },
+		modelKeep() { this.saveSettings(); },
 		// Selecionar um bone o traz de volta para a timeline (e ele continua lá), inclusive depois de "Esconder todos"
 		selection() {
+			if (this.modeling) { this.syncModelGizmo(); return; }
 			for (const bone of this.selectedBones) this.ensureTimelineBone(bone);
 			const now = this.selectedBones.slice().reverse();
 			if (now.length) this.timelineRecent = [...now, ...this.timelineRecent.filter(id => !now.includes(id))].slice(0, 50);
@@ -642,7 +662,7 @@ new Vue({
 		styleAutoUpdate() { this.saveSettings(); },
 		// Leques do Limit Rotation: os dos bones selecionados e o do card em foco
 		limitFanMods: { immediate: true, handler(list) { if (viewport) viewport.limitFanMods = list; } },
-		rotationSnap() { this.saveSettings(); viewport.setSnaps(this.rotationSnap, this.positionSnap); },
+		rotationSnap() { this.saveSettings(); viewport.setSnaps(this.rotationSnap, this.modeling ? 0 : this.positionSnap); },
 		positionSnap() { this.saveSettings(); viewport.setSnaps(this.rotationSnap, this.positionSnap); },
 		autoMirror() { this.saveSettings(); },
 		bakeTolerance() { this.saveSettings(); },
@@ -654,12 +674,12 @@ new Vue({
 		mirrorPhaseMode() { this.saveSettings(); },
 		mirrorPhaseCustom() { this.saveSettings(); },
 		defaultInterpolation() { this.saveSettings(); },
-		project() { this.layerAnims = []; },
+		project() { this.layerAnims = []; if (this.modeling && !this.canModel) this.setModeling(false); },
 		selected() { this.syncHitboxes(); },
 		onionEnabled() { this.updateOnion(); },
 		onionTime() { this.updateOnion(); },
 		openLastOnStart() { this.saveSettings(); },
-		space(value) { viewport.setSpace(value); this.saveSettings(); },
+		space(value) { if (this.modeling) this.syncModelGizmo(); else viewport.setSpace(value); this.saveSettings(); },
 	},
 	mounted() {
 		viewport = new Viewport(this.$refs.viewport);
@@ -672,9 +692,10 @@ new Vue({
 			dropRedo: () => { redoStack.pop(); redoLabels.pop(); this.updateUndoState(); },
 			parseBedrock: (json, project) => parseBedrockAnimations(json, project),
 		});
+		setModelContext({ viewport: () => viewport, alt: () => altHeld, setParents: (map) => { parentGroupOf = map; } });
 		viewport.onSelect = (uuid, mods) => this.selectFromViewport(uuid, mods);
 		viewport.onFrame = (delta) => this.tick(delta);
-		viewport.onGizmoStart = () => this.onGizmoStart();
+		viewport.onGizmoStart = () => { if (this.modeling) this.modelDragStart(); else this.onGizmoStart(); };
 		viewport.onGrabInfo = (info) => { this.grabInfo = info; };
 		// Botão direito no viewport: clique sem arrastar abre o menu (arrastar continua movendo a câmera)
 		{
@@ -689,11 +710,11 @@ new Vue({
 				this.openViewportMenu(e);
 			});
 		}
-		viewport.onGizmoChange = (obj, mode) => this.onGizmoChange(obj, mode);
-		viewport.onGrabEnd = (cancel) => { this.onGrabEnd(cancel); this.resumePhysics(); };
-		viewport.onGizmoEnd = () => { this.dropEmptyUndo(); this.resumePhysics(); };
-		viewport.onGizmoPrepare = () => this.suspendPhysicsFor(this.selectedBones, true);
-		viewport.onGizmoCancel = () => this.resumePhysics();
+		viewport.onGizmoChange = (obj, mode) => { if (this.modeling) this.modelDragChange(obj, mode); else this.onGizmoChange(obj, mode); };
+		viewport.onGrabEnd = (cancel) => { if (this.modeling) { this.grabbing = false; this.modelDragEnd(cancel); return; } this.onGrabEnd(cancel); this.resumePhysics(); };
+		viewport.onGizmoEnd = () => { if (this.modeling) { this.modelDragEnd(false); return; } this.dropEmptyUndo(); this.resumePhysics(); };
+		viewport.onGizmoPrepare = () => this.modeling || this.suspendPhysicsFor(this.selectedBones, true);
+		viewport.onGizmoCancel = () => this.modeling || this.resumePhysics();
 		viewport.setTransformMode(this.tool);
 		viewport.setSpace(this.space);
 		viewport.setSnaps(this.rotationSnap, this.positionSnap);
@@ -740,6 +761,7 @@ new Vue({
 			return name.startsWith(this.animationPrefix) ? name.slice(this.animationPrefix.length) : name;
 		},
 		...toolMethods,
+		...modelingMethods,
 		// ---------------- Atalhos ----------------
 		combo(id) {
 			return formatCombo(this.keybinds[id]);
@@ -779,7 +801,8 @@ new Vue({
 				if (combo === 'Escape') { this.newAnimDialog = null; this.toolDialog = null; this.validatorOpen = false; this.retarget = null; this.paletteOpen = false; }
 				return;
 			}
-			let action = ACTIONS.find(a => this.keybinds[a.id] === combo);
+			// No modo Modelar os atalhos dele vêm antes; fora dele, não valem
+			let action = (this.modeling && ACTIONS.find(a => a.mode === 'model' && this.keybinds[a.id] === combo)) || ACTIONS.find(a => a.mode !== 'model' && this.keybinds[a.id] === combo);
 			if (!action && combo === 'Ctrl+Shift+Z') action = { id: 'redo' };
 			// Alt+1…9: conjuntos de seleção (quando a tecla não tem outra ação)
 			if (!action && /^Alt\+[1-9]$/.test(combo) && this.project) { e.preventDefault(); this.selectSetIndex(Number(combo.slice(4)) - 1); return; }
@@ -792,7 +815,10 @@ new Vue({
 			this.openMenu = null;
 			const def = ACTIONS.find(a => a.id === id);
 			if (def) { undoHint = def.label; setTimeout(() => { if (undoHint === def.label) undoHint = null; }, 0); }
+			if (this.modeling && this.modelAction(id, def)) return;
+			if (def && def.mode === 'model') { this.flash('Este comando é do modo Modelar (' + this.combo('toggle_modeling') + ').', 'info'); return; }
 			const handlers = {
+				toggle_modeling: () => this.setModeling(!this.modeling),
 				new_tab: () => this.newTab(),
 				open_model: () => this.openDialog(),
 				save: () => this.saveProject('save'),
@@ -972,7 +998,7 @@ new Vue({
 			try {
 				localStorage.setItem(SETTINGS_KEY, JSON.stringify({
 					rotationSnap: this.rotationSnap, positionSnap: this.positionSnap,
-					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, showGround: this.showGround, timelineLimit: this.timelineLimit, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance,
+					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, showGround: this.showGround, timelineLimit: this.timelineLimit, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance, modelSnap: this.modelSnap, modelKeep: this.modelKeep,
 					panelSizes: this.panelSizes, paletteRecent: this.paletteRecent, timelineView: this.timelineView,
 				}));
 			} catch (e) { /* ignora */ }
@@ -1063,7 +1089,7 @@ new Vue({
 			}
 			this.refreshPose();
 			viewport.select(this.selection);
-			viewport.attachGizmo(this.selectedBone);
+			this.attachGizmo();
 			document.title = this.project ? `${this.project.name} — AnimatorBench` : 'AnimatorBench';
 		},
 		// ---------------- Atualização ao vivo (npm start) ----------------
@@ -1080,7 +1106,7 @@ new Vue({
 			try {
 				this.saveTabState();
 				const tabs = this.tabs.filter(t => t.project && t.project.path).map(t => ({ path: t.project.path, ids: outlinerIds(t.project),
-					state: JSON.stringify({ animations: t.project.animations, active: t.state.activeAnimation, bones: t.state.timelineBones || [], hitboxes: t.project.hitboxes || {}, controls: t.project.controls || {} }) }));
+					state: JSON.stringify({ animations: t.project.animations, active: t.state.activeAnimation, bones: t.state.timelineBones || [], hitboxes: t.project.hitboxes || {}, controls: t.project.controls || {}, modelData: modelData(t.project) }) }));
 				const ids = this.project ? outlinerIds(this.project) : [];
 				session = JSON.stringify({ tabs, active: this.activeTab, time: this.time,
 					selection: this.selection.map(id => ids.indexOf(id)).filter(i => i >= 0) });
@@ -1111,7 +1137,7 @@ new Vue({
 					// mesma posição na hierarquia
 					const now = outlinerIds(this.project);
 					let state = t.state;
-					(t.ids || []).forEach((old, i) => { if (now[i] && old !== now[i]) state = state.split(old).join(now[i]); });
+					if (!JSON.parse(state).modelData) (t.ids || []).forEach((old, i) => { if (now[i] && old !== now[i]) state = state.split(old).join(now[i]); });
 					this.restore(state);
 				}
 				if (!this.tabs.length || !this.project) return false;
@@ -1347,6 +1373,7 @@ new Vue({
 			viewport.select(this.selection);
 		},
 		selectNode(uuid, event) {
+			if (this.modeling && event && event.shiftKey) { this.modelSelectRange(uuid); return; }
 			if (event && (event.ctrlKey || event.metaKey)) this.toggleSelect(uuid);
 			else if (event && event.shiftKey) this.shiftSelect(uuid);
 			else this.select(uuid);
@@ -1370,9 +1397,13 @@ new Vue({
 		openViewportMenu(e) {
 			if (!this.project) return;
 			const hit = viewport.pick(e.clientX, e.clientY);
-			const target = hit ? (this.boneOf(hit) || hit) : null;
+			const target = hit ? ((!this.modeling && this.boneOf(hit)) || hit) : null;
 			if (target && !this.selection.includes(target)) this.select(target);
 			viewport.lastPointer = [e.clientX, e.clientY];
+			this.openContextMenu(e, 'viewport');
+		},
+		openOutlinerMenu(uuid, e) {
+			if (!this.selection.includes(uuid)) this.select(uuid);
 			this.openContextMenu(e, 'viewport');
 		},
 		openTimelineMenu(e) {
@@ -1383,6 +1414,7 @@ new Vue({
 			const A = (id, label, enabled = true) => ({ id, label: label || (ACTIONS.find(a => a.id === id) || {}).label || id, kbd: this.combo(id), enabled, run: () => this.runAction(id) });
 			const F = (id, label, run, enabled = true, kbd = '') => ({ id, label, run, enabled, kbd });
 			const sep = { separator: true };
+			if (this.modeling) return this.modelContextItems(A, sep);
 			const bone = this.selectedBone && !this.selectedLocator ? this.selectedBone : null;
 			const keys = this.selectedKeyframes.length > 0;
 			const anim = !!this.animation;
@@ -1513,6 +1545,7 @@ new Vue({
 			}
 		},
 		selectFromViewport(uuid, mods = {}) {
+			if (this.modeling) { this.modelPick(uuid, mods); return; }
 			const target = uuid ? (this.boneOf(uuid) || uuid) : null;
 			if (mods.ctrl) { this.toggleSelect(target); return; }
 			if (mods.shift) { this.shiftSelect(uuid); return; }
@@ -1551,6 +1584,7 @@ new Vue({
 			viewport.setNodeVisible(node.uuid, visible);
 		},
 		toggleVisibility(node) {
+			if (this.modeling) { this.modelToggleVisible(node); return; }
 			this.setVisible(node, !node.visible);
 			if (!node.visible) return;
 			// Mostrar um grupo com tudo dentro escondido, ou dentro de um pai escondido (ex.: depois de
@@ -1785,7 +1819,7 @@ new Vue({
 				this.selected = keep.includes(this.selected) ? this.selected : keep[keep.length - 1] || null;
 				viewport.select(this.selection);
 			}
-			viewport.attachGizmo(this.selectedBone);
+			this.attachGizmo();
 		},
 		// Copia um modificador (com as configurações e os parâmetros fixos) para outras animações.
 		// A cópia mantém o mesmo id: se a animação já tem esse modificador, ele é atualizado.
@@ -1892,7 +1926,7 @@ new Vue({
 		},
 		// ---------------- Controles (formas dos bones, como no Blender) ----------------
 		syncControls() {
-			if (viewport && viewport.updateControls) viewport.updateControls(this.project && this.project.controls, this.selection, this.showControls);
+			if (viewport && viewport.updateControls) viewport.updateControls(this.project && this.project.controls, this.selection, this.showControls && !this.modeling);
 		},
 		controlOf(bone) {
 			return (this.project && bone && this.project.controls && this.project.controls[bone]) || null;
@@ -1982,7 +2016,7 @@ new Vue({
 		},
 		// ---------------- Hitboxes (colisão do corpo rígido) ----------------
 		syncHitboxes() {
-			if (viewport && viewport.updateHitboxes) viewport.updateHitboxes(this.showHitboxes, this.selectedBone);
+			if (viewport && viewport.updateHitboxes) viewport.updateHitboxes(this.showHitboxes && !this.modeling, this.selectedBone);
 		},
 		hitboxOf(bone) {
 			void this.poseTick;
@@ -2046,7 +2080,8 @@ new Vue({
 				return { prepared: p, length: a.length || 0, loop: a.loop };
 			});
 			this.molangWarning = prepared ? prepared.molangCount : 0;
-			this.updatePhysics();
+			if (this.modeling) prepared = null; // modelo em repouso: nada de animação nem física
+			else this.updatePhysics();
 			if (viewport) applyAnimation(prepared, this.time, viewport);
 			this.poseTick++;
 			if (this.showHitboxes) this.syncHitboxes();
@@ -2069,7 +2104,7 @@ new Vue({
 			if (!this.physicsStore || this.physicsStore.project !== this.project) this.physicsStore = { project: this.project, results: new Map() };
 			const store = this.physicsStore.results;
 			const layers = this.playingLayers().map(a => [a.uuid, a.length, a.loop, a.animators]);
-			const common = [anim.uuid, anim.length, anim.snapping, anim.loop, this.rotationMode, !!this.project.invertAnimationAxes, layers];
+			const common = [this.project.modelRev || 0, anim.uuid, anim.length, anim.snapping, anim.loop, this.rotationMode, !!this.project.invertAnimationAxes, layers];
 			let globalKey = null;
 			const fullKey = () => globalKey || (globalKey = JSON.stringify([common, anim.animators, modifiers, this.project.hitboxes || {}]));
 			const affected = new Map(modifiers.map(m => { let list = []; try { list = affectedBones(viewport, m); } catch (e) { list = []; } return [m, new Set(list)]; }));
@@ -3699,6 +3734,7 @@ new Vue({
 			viewport.physicsSuspended = null;
 			this.physicsStore = null;
 			this.layersOff = true;
+			viewport.modeling = false; // salvar no modo Modelar também precisa da pose animada
 			try {
 				viewport.syncLocators();
 				prepared = prepareAnimation(anim, project.invertAnimationAxes);
@@ -3713,9 +3749,10 @@ new Vue({
 				viewport.physicsCache = keep.cache;
 				viewport.physicsFrozen = keep.frozen;
 				viewport.physicsSuspended = keep.suspended;
+				viewport.modeling = this.modeling;
 				viewport.syncLocators();
 				applyAnimation(prepared, this.time, viewport);
-				viewport.attachGizmo(this.selectedBone);
+				this.attachGizmo();
 			}
 		},
 		// Animações com TODOS os modificadores ativos cozinhados, sem alterar o projeto aberto. Só a amostragem
@@ -3731,7 +3768,7 @@ new Vue({
 			for (const anim of frozen.animations) {
 				const mods = (anim.modifiers || []).filter(m => m.enabled);
 				if (!mods.length && !anim.animators.some(x => x.keyframes.some(k => k.channel === 'adjust'))) { list.push(anim); continue; }
-				const key = JSON.stringify([anim, frozen.hitboxes, this.rotationMode, this.bakeTolerance, !!project.invertAnimationAxes, mods.some(m => m.type === 'rigidbody') && hidden()]);
+				const key = JSON.stringify([frozen.modelRev || 0, anim, frozen.hitboxes, this.rotationMode, this.bakeTolerance, !!project.invertAnimationAxes, mods.some(m => m.type === 'rigidbody') && hidden()]);
 				const old = store.get(anim.uuid);
 				if (old && old.key === key) { list.push(old.result); continue; }
 				// Deixa a interface respirar e espera terminar um arraste
@@ -3885,7 +3922,7 @@ new Vue({
 			if (camera) viewport.setCameraState(camera);
 			this.refreshPose();
 			viewport.select(this.selection);
-			viewport.attachGizmo(this.selectedBone);
+			this.attachGizmo();
 			this.flash('Textura ' + img.name + ' aplicada. Ela vai junto ao salvar .bbmodel/.abmodel.', 'info');
 		},
 		curveRotationAt(boneUuid, time) {
@@ -4363,7 +4400,7 @@ new Vue({
 
 		// ---------------- Desfazer / refazer ----------------
 		snapshot() {
-			return JSON.stringify({ animations: this.project.animations, active: this.activeAnimation, bones: this.timelineBones, hitboxes: this.project.hitboxes || {}, controls: this.project.controls || {} });
+			return JSON.stringify({ animations: this.project.animations, active: this.activeAnimation, bones: this.timelineBones, hitboxes: this.project.hitboxes || {}, controls: this.project.controls || {}, model: this.project.modelRev || 0 });
 		},
 		// Remove o último passo de desfazer se nada mudou (ex.: clique no gizmo sem arrastar)
 		dropEmptyUndo() {
@@ -4385,12 +4422,15 @@ new Vue({
 		restore(state) {
 			const data = JSON.parse(state);
 			this.project.animations = data.animations;
+			// Modelo: por revisão no histórico; inteiro na recuperação e na recarga ao vivo
+			const model = data.modelData ? [{ ...this.project.source, ...data.modelData }] : data.model !== undefined && data.model !== (this.project.modelRev || 0) ? [null, data.model] : null;
 			this.activeAnimation = Math.min(data.active, data.animations.length - 1);
 			this.timelineBones = data.bones || [];
 			if (data.hitboxes) this.project.hitboxes = data.hitboxes;
 			if (data.controls) this.project.controls = data.controls;
 			this.syncHitboxes();
 			this.syncControls();
+			if (model) this.setModelSource(...model);
 			// Objetos novos: bindModifiers (em refreshPose) recria alvos/poles da animação ativa
 			const valid = new Set();
 			if (this.animation) for (const a of this.animation.animators) for (const k of a.keyframes) valid.add(k.uuid);
@@ -4427,6 +4467,7 @@ new Vue({
 		// ---------------- Arrastar e soltar ----------------
 		onDragOver(e) {
 			e.preventDefault();
+			if (this.modelDrag) return; // arrastando na hierarquia do modo Modelar
 			this.dragging = true;
 		},
 		onDragLeave(e) {

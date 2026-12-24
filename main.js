@@ -36,7 +36,10 @@ function findModelArg(argv) {
 }
 
 function createWindow() {
+	// Testes automáticos rodam com a janela escondida (ANIMATORBENCH_SHOW=1 mostra)
+	const hidden = !!process.env.ANIMATORBENCH_SCREENSHOT && !process.env.ANIMATORBENCH_SHOW;
 	mainWindow = new BrowserWindow({
+		show: !hidden,
 		width: 1400,
 		height: 860,
 		minWidth: 900,
@@ -52,6 +55,7 @@ function createWindow() {
 			contextIsolation: true,
 			nodeIntegration: false,
 			sandbox: true,
+			backgroundThrottling: !hidden,
 		},
 	});
 	if (process.env.ANIMATORBENCH_SCREENSHOT) {
@@ -503,6 +507,13 @@ function setupSmokeTest() {
 	if (!target) return;
 	const script = process.env.ANIMATORBENCH_SCRIPT;
 	setTimeout(async () => {
+		// Janela escondida quase não redesenha; o screencast mantém os quadros (para mouse real e captura da tela)
+		if (process.env.ANIMATORBENCH_FRAMES) {
+			const dbg = mainWindow.webContents.debugger;
+			dbg.attach('1.3');
+			dbg.on('message', (e, method, p) => { if (method === 'Page.screencastFrame') dbg.sendCommand('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {}); });
+			await dbg.sendCommand('Page.startScreencast', { format: 'jpeg', quality: 10, maxWidth: 200, maxHeight: 200 });
+		}
 		let result = null;
 		if (script) result = await mainWindow.webContents.executeJavaScript(script).catch(err => console.log('script error', err));
 		// O script pode pedir input real: { events: [{ type, x, y, ... } | { wait: ms }], after: 'js' }

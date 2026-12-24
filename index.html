@@ -55,9 +55,21 @@
 		<button class="tool" :class="{ active: showGrid }" @click="toggleGrid" :title="'Grade (' + combo('toggle_grid') + ')'">Grade</button>
 		<button class="tool" :class="{ active: showGround }" @click="showGround = !showGround" title="Chão infinito, com uma linha a cada bloco (16 px)">Chão</button>
 		<div class="separator"></div>
+		<div class="mode-switch" v-if="project">
+			<button class="tool" :class="{ active: !modeling }" @click="setModeling(false)" :title="'Modo Animar (' + combo('toggle_modeling') + ')'">Animar</button>
+			<button class="tool" :class="{ active: modeling }" @click="setModeling(true)" :title="'Modo Modelar: pivôs, hierarquia e cubos (' + combo('toggle_modeling') + ')'">Modelar</button>
+		</div>
+		<template v-if="modeling">
+			<button class="tool" :class="{ active: modelTool === 'move' }" @click="setModelTool('move')" title="Mover o que está selecionado">✥ Mover <kbd>{{ combo('tool_move') }}</kbd></button>
+			<button class="tool" :class="{ active: modelTool === 'resize' }" @click="setModelTool('resize')" title="Arraste a seta do lado que deve crescer. Alt: os dois lados">⤢ Redimensionar <kbd>{{ combo('tool_scale') }}</kbd></button>
+			<button class="tool" :class="{ active: modelTool === 'rotate' }" @click="setModelTool('rotate')" title="Girar em volta do pivô">⟳ Girar <kbd>{{ combo('tool_rotate') }}</kbd></button>
+			<button class="tool" :class="{ active: modelTool === 'pivot' }" @click="setModelTool('pivot')" title="Mover o pivô sem mexer na geometria">⌖ Pivô <kbd>{{ combo('model_pivot') }}</kbd></button>
+		</template>
+		<template v-else>
 		<button class="tool" :class="{ active: tool === 'translate' }" @click="setTool('translate')" :disabled="!project" :title="'Mover bone (' + combo('tool_move') + ')'">✥ Mover <kbd>{{ combo('tool_move') }}</kbd></button>
 		<button class="tool" :class="{ active: tool === 'rotate' }" @click="setTool('rotate')" :disabled="!project" :title="'Girar bone (' + combo('tool_rotate') + ')'">⟳ Girar <kbd>{{ combo('tool_rotate') }}</kbd></button>
 		<button class="tool" :class="{ active: tool === 'scale' }" @click="setTool('scale')" :disabled="!project" :title="'Redimensionar bone (' + combo('tool_scale') + '): cubo do centro = todos os eixos'">⤢ Redimensionar <kbd>{{ combo('tool_scale') }}</kbd></button>
+		</template>
 		<div class="separator"></div>
 		<label class="snap" title="Snap de rotação (graus)">Snap rot.
 			<select v-model.number="rotationSnap">
@@ -73,7 +85,7 @@
 			</select>
 		</label>
 		<button class="tool space-toggle" @click="runAction('toggle_space')" :title="'Eixos do gizmo (' + combo('toggle_space') + ')'">{{ space === 'local' ? '⟲ Local' : '🌐 Global' }}</button>
-		<div class="mirror-tool" @mousedown.stop>
+		<div class="mirror-tool" v-if="!modeling" @mousedown.stop>
 			<button class="tool mirror-main" :class="{ active: autoMirror }" @click="runAction('toggle_mirror')"
 				:title="'Espelhar animando: keyframes de bones left* / right* são copiados espelhados para o outro lado' + (mirrorPhase() ? ' (defasagem ' + Math.round(mirrorPhase() * 360) + '°)' : '') + ' (' + combo('toggle_mirror') + ')'">
 				<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 3v18" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2"/><path d="M9 7l-6 5 6 5zM15 7l6 5-6 5z" fill="currentColor"/></svg>
@@ -96,7 +108,19 @@
 				</div>
 			</div>
 		</div>
-		<label class="snap" title="Snap de posição (pixels)">Snap pos.
+		<label class="snap" v-if="modeling" title="Passo ao mover, redimensionar e mudar o pivô (pixels)">Snap pos.
+			<select v-model.number="modelSnap">
+				<option :value="0">Livre</option>
+				<option :value="0.0625">1/16</option>
+				<option :value="0.125">1/8</option>
+				<option :value="0.25">0.25</option>
+				<option :value="0.5">0.5</option>
+				<option :value="1">1</option>
+				<option :value="2">2</option>
+				<option :value="4">4</option>
+			</select>
+		</label>
+		<label class="snap" v-else title="Snap de posição (pixels)">Snap pos.
 			<select v-model.number="positionSnap">
 				<option :value="0">Livre</option>
 				<option :value="0.0625">1/16</option>
@@ -125,7 +149,12 @@
 						<button class="mini" @click="runAction('hide_groups')" title="Esconder todos os grupos">○</button>
 					</span>
 				</h3>
-				<div class="scroll">
+				<div class="model-bar" v-if="modeling">
+					<button class="tool small" @click="modelAdd('group')" :title="'Novo bone dentro do selecionado (' + combo('model_add_group') + ')'">+ Bone</button>
+					<button class="tool small" @click="modelAdd('cube')" :title="'Novo cubo dentro do bone selecionado (' + combo('model_add_cube') + ')'">+ Cubo</button>
+					<label title="Ao arrastar para outro bone, compensa a posição e a rotação para nada sair do lugar. Desligado: mantém os números, como no Blockbench"><input type="checkbox" v-model="modelKeep"> Manter no lugar</label>
+				</div>
+				<div class="scroll" @dragover="modelDrag && ($event.preventDefault(), $event.stopPropagation(), modelDrop = null)" @drop="modelDropRow(null, $event)">
 					<ul class="outliner" v-if="project && project.outliner.length">
 						<outliner-node v-for="node in project.outliner" :key="node.uuid" :node="node" :depth="0"
 							:selected="selected" :selection="selection" @select="selectNode" @toggle-visibility="toggleVisibility"></outliner-node>
@@ -219,7 +248,7 @@
 			</div>
 
 			<div class="splitter h" v-if="project" @mousedown="startPanelResize('timeline', $event)" @dblclick="resetPanelSize('timeline')" title="Arraste para redimensionar (duplo clique: tamanho padrão)"></div>
-			<footer class="timeline" v-if="project" :style="{ height: panelSizes.timeline + 'px' }" @contextmenu.prevent="openTimelineMenu($event)">
+			<footer class="timeline" v-if="project && !modeling" :style="{ height: panelSizes.timeline + 'px' }" @contextmenu.prevent="openTimelineMenu($event)">
 				<div class="timeline-bar">
 					<div class="tlb-left">
 						<button class="tool icon" @click="timelineShowAll" :disabled="!animation" :title="'Mostrar na timeline todos os bones com keyframes' + (combo('timeline_show_all') ? ' (' + combo('timeline_show_all') + ')' : '')"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 5C6.5 5 2.7 9.1 1.5 12c1.2 2.9 5 7 10.5 7s9.3-4.1 10.5-7C21.3 9.1 17.5 5 12 5zm0 11.5A4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 0 1 0 9zm0-7A2.5 2.5 0 1 0 12 14.5 2.5 2.5 0 0 0 12 9.5z"/></svg></button>
@@ -296,7 +325,58 @@
 		</section>
 
 		<div class="splitter v" @mousedown="startPanelResize('right', $event)" @dblclick="resetPanelSize('right')" title="Arraste para redimensionar (duplo clique: tamanho padrão)"></div>
-		<aside class="panel right" :style="{ width: panelSizes.right + 'px' }">
+		<aside class="panel right" v-if="modeling" :style="{ width: panelSizes.right + 'px' }">
+			<section class="panel-section">
+				<h3>Elemento</h3>
+				<p class="empty" v-if="!modelNode">Selecione um bone ou cubo na hierarquia ou no modelo. No modelo, Shift+clique sobe para o bone.</p>
+				<div class="form model-form" v-else>
+					<label class="model-name"><span>{{ selection.length > 1 ? selection.length + ' itens' : modelNode.label }}</span><input type="text" :value="modelNode.name" spellcheck="false" @change="modelRename(modelNode.id, $event.target.value)"></label>
+					<div class="model-field" v-if="modelNode.position" title="No bone, leva tudo junto. No cubo, move só a geometria: o pivô fica"><span>Posição</span><div class="xyz-row">
+						<input v-for="(a, i) in ['x', 'y', 'z']" :key="a" type="number" step="any" :class="'ax-' + a" :value="modelNode.position[i]" @change="modelField('position', i, $event.target.value)">
+					</div></div>
+					<div class="model-field" v-if="modelNode.size"><span>Tamanho</span><div class="xyz-row">
+						<input v-for="(a, i) in ['x', 'y', 'z']" :key="a" type="number" step="any" :class="'ax-' + a" :value="modelNode.size[i]" @change="modelField('size', i, $event.target.value)">
+					</div></div>
+					<div class="model-field" v-if="modelNode.pivot" title="Muda o pivô sem mexer na geometria"><span>Pivô</span><div class="xyz-row">
+						<input v-for="(a, i) in ['x', 'y', 'z']" :key="a" type="number" step="any" :class="'ax-' + a" :value="modelNode.pivot[i]" @change="modelField('pivot', i, $event.target.value)">
+					</div></div>
+					<div class="model-field" v-if="modelNode.rotation"><span>Rotação</span><div class="xyz-row">
+						<input v-for="(a, i) in ['x', 'y', 'z']" :key="a" type="number" step="any" :class="'ax-' + a" :value="modelNode.rotation[i]" @change="modelField('rotation', i, $event.target.value)">
+					</div></div>
+					<label v-if="modelNode.inflate !== null">Inflar<input type="number" step="any" :value="modelNode.inflate" @change="modelField('inflate', 0, $event.target.value)"></label>
+					<label v-if="modelNode.texture !== null">Textura
+						<select :value="modelNode.texture" @change="modelSetTexture(Number($event.target.value))">
+							<option :value="-1">Nenhuma</option>
+							<option v-for="(t, i) in project.textures" :key="t.uuid" :value="i">{{ t.name }}</option>
+						</select>
+					</label>
+					<p class="warn small" v-if="modelNode.warning">{{ modelNode.warning }}</p>
+				</div>
+			</section>
+			<section class="panel-section" v-if="modelNode && modelNode.pivot">
+				<h3>Pivô</h3>
+				<div class="tool-grid model-tools">
+					<button class="tool small primary" @click="modelCenterPivot('average')" :title="'Média dos itens diretos do bone, como o Blockbench (' + combo('model_center_pivot') + ')'">Centralizar</button>
+					<button class="tool small" @click="modelCenterPivot('center')" title="Centro da caixa em volta de toda a geometria, com os bones filhos">Centro da caixa</button>
+					<button class="tool small" @click="modelCenterPivot('base')" title="Centro da caixa, na altura de baixo">Na base</button>
+					<button class="tool small" @click="modelPivotTo('parent')" title="Mesmo pivô do bone pai">No pai</button>
+					<button class="tool small" @click="modelPivotTo('zero')" title="Origem do modelo">0, 0, 0</button>
+				</div>
+			</section>
+			<section class="panel-section" v-if="modelNode">
+				<h3>Ações</h3>
+				<div class="tool-grid model-tools">
+					<button class="tool small" @click="modelGroup" :title="combo('model_group')">Agrupar</button>
+					<button class="tool small" @click="modelUngroup" :disabled="modelNode.kind !== 'group'" :title="combo('model_ungroup')">Desagrupar</button>
+					<button class="tool small" @click="modelDuplicate" :title="combo('duplicate')">Duplicar</button>
+					<button class="tool small" @click="modelDelete" :title="combo('delete_keyframes')">Excluir</button>
+					<button class="tool small" @click="modelFlip(0)" title="Espelha do outro lado do modelo e troca left/right no nome">Espelhar X</button>
+					<button class="tool small" @click="modelFlip(1)">Y</button>
+					<button class="tool small" @click="modelFlip(2)">Z</button>
+				</div>
+			</section>
+		</aside>
+		<aside class="panel right" v-else :style="{ width: panelSizes.right + 'px' }">
 			<div class="right-top">
 				<section class="panel-section">
 					<h3 class="with-actions">Animações

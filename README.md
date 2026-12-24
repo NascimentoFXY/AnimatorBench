@@ -127,6 +127,19 @@ Na timeline, arrastar numa área vazia desenha uma caixa de seleção de keyfram
 
 **Controles dos bones** (como os *custom shapes* / EZ Controls do Blender): selecione um bone e, na aba **Controle** (◎) do editor de propriedades, clique em **+ Adicionar controle** (com vários bones selecionados, todos ganham um; **Criar em todos os bones** põe um círculo do tamanho de cada bone em todos). O controle é uma forma de linha presa ao bone: acompanha a animação, fica desenhado por cima do modelo e **clicar nele seleciona o bone** (tem prioridade sobre os cubos). Formas: círculo, quadrado, pé (retângulo arredondado), triângulo, losango, estrela, engrenagem, cruz, seta, seta dupla, 4 setas, girar (círculo com setas), alfinete (dedos), esfera, cubo e pirâmide. Ajuste **tamanho** (⤢ ajusta ao bone), **cor** (padrão: esquerda azul, direita vermelha, centro amarelo), **plano** (X/Y/Z: Y = deitado, como um anel na cintura), **girar**, **deslocar** e **escala** por eixo. Com vários bones selecionados, as mudanças valem para todos; com o espelhamento ligado, o bone do outro lado recebe a forma espelhada (deslocamento em X invertido, azul ↔ vermelho). **Visualizar → Mostrar/esconder controles** (Shift+C). Os controles são salvos no .abmodel e entram no Ctrl+Z.
 
+### Modo Modelar (editar o modelo)
+
+`Tab` ou o botão **Modelar** da barra troca a tela de animação pela de modelagem: o modelo fica em repouso, sem animação nem modificadores, e as edições seguem as regras do Blockbench 5.
+
+- **Seleção:** clique no modelo pega o cubo; `Shift`+clique sobe para o bone e, de novo, para o pai. Na hierarquia, `Ctrl` soma e `Shift` seleciona o intervalo.
+- **Ferramentas:** Mover (`V`), Redimensionar (`S`, arraste a seta do lado que cresce; `Alt` = os dois lados), Girar (`R`), Pivô (`P`, a geometria não se move) e `G`. O snap de posição daqui é separado do snap da animação.
+- **Pivô:** Centralizar (`Shift+P`, média dos itens diretos do bone, como no Blockbench), centro da caixa, base, pivô do pai ou origem.
+- **Hierarquia:** arraste para dentro, antes ou depois de outro item (`Alt` duplica). *Manter no lugar* compensa posição e rotação; desligado, os números ficam como estão. Duplo clique ou `F2` renomeia.
+- **Bones e cubos:** novo bone (`Ctrl+G`), novo cubo (`Ctrl+N`), agrupar (`Ctrl+Shift+G`), desagrupar (`Ctrl+Shift+U`), duplicar, excluir, espelhar em X/Y/Z, inflar e trocar a textura. O olho da hierarquia, neste modo, fica salvo no arquivo.
+- **Animações:** continuam ligadas aos bones. Alvos de IK e Look At acompanham o bone; excluir um bone exclui os keyframes e modificadores dele. Tudo entra no desfazer.
+- **Arquivo:** campos que o AnimatorBench não usa são preservados. Meshes, localizadores e null objects se movem com o bone.
+- **Limites:** não edita vértices de mesh nem o desenho do UV, e não abre modelos Java `.json` (use o `.bbmodel`).
+
 ### Ferramentas de produtividade
 
 - **Editor de curvas** (Ctrl+Tab ou o botão de curva na barra da timeline): valor × tempo de cada eixo (X vermelho, Y verde, Z azul) dos canais dos bones selecionados. Arraste um ponto para mudar tempo e valor (Shift trava o tempo, Ctrl trava o valor); caixa de seleção no fundo; roda = zoom no valor, Ctrl+roda = zoom no tempo, Shift+roda ou botão do meio/Alt+arrastar = mover a vista, **F** enquadra. Na lista à esquerda, clique nos eixos para esconder/mostrar e duplo clique num canal para ver só ele.
@@ -210,6 +223,7 @@ Gera em `dist/`: `AnimatorBench-<versão>-portable.exe` e `AnimatorBench-<versã
 | `js/animation.js` | Amostragem de keyframes e aplicação da pose |
 | `js/app.js` | Interface em Vue 2 |
 | `js/tools.js` | Ferramentas de produtividade (paleta, histórico, poses, ciclos, curvas, validador, vídeo, retarget, gerador, controller) |
+| `js/modeling.js` · `js/model-edit.js` | Modo Modelar: tela e comandos · contas sobre o JSON do Blockbench |
 | `bootstrap.js` · `updater.js` | Entrada do executável e atualização automática pela branch main |
 | `js/stylegen.js` | Skill de estilo: analisa as animações da pasta de referência e gera o SKILL.md do Claude |
 | `js/graph.js` | Editor de curvas (Bézier) |

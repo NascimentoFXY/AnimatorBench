@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { prepareAnimation, applyAnimation, sampleChannel } from './animation.js';
 import { ACTIONS, formatCombo } from './keybinds.js';
+import { modelData } from './modeling.js';
 import { loadModelFile, uuid } from './formats.js';
 import { limbTip, ikEffectorLocal, MODIFIER_TYPES } from './modifiers.js';
 import { encodeGif } from './gif.js';
@@ -80,7 +81,7 @@ const samePath = (a, b) => String(a || '').replace(/\//g, '\\').toLowerCase() ==
 export const toolComputed = {
 	paletteItems() {
 		const words = norm(this.paletteQuery).split(/\s+/).filter(Boolean);
-		const list = ACTIONS.map(a => ({ id: a.id, label: a.label, category: a.category, kbd: formatCombo(this.keybinds[a.id]) }));
+		const list = ACTIONS.filter(a => a.mode !== 'model' || this.modeling).map(a => ({ id: a.id, label: a.label, category: a.category, kbd: formatCombo(this.keybinds[a.id]) }));
 		let items = list.filter(a => { const t = norm(a.label + ' ' + a.category + ' ' + a.id); return words.every(w => t.includes(w)); });
 		if (!words.length) {
 			const recent = this.paletteRecent.map(id => items.find(i => i.id === id)).filter(Boolean);
@@ -1387,7 +1388,7 @@ Object.assign(toolMethods, {
 				const active = i === this.activeTab ? this.activeAnimation : st.activeAnimation;
 				const bones = i === this.activeTab ? this.timelineBones : st.timelineBones || [];
 				return { path: p.path, name: p.name, ids: outlinerIds(p),
-					state: JSON.stringify({ animations: p.animations, active, bones, hitboxes: p.hitboxes || {}, controls: p.controls || {} }),
+					state: JSON.stringify({ animations: p.animations, active, bones, hitboxes: p.hitboxes || {}, controls: p.controls || {}, modelData: modelData(p) }),
 					extras: { selectionSets: p.selectionSets || [], poses: p.poses || [], pinnedBones: p.pinnedBones || [] } };
 			}).filter(t => t.path);
 			if (!tabs.length) return;
@@ -1412,7 +1413,7 @@ Object.assign(toolMethods, {
 			if (!this.project || !samePath(this.project.path, t.path)) continue;
 			const now = outlinerIds(this.project);
 			let state = t.state;
-			(t.ids || []).forEach((old, i) => { if (now[i] && old !== now[i]) state = state.split(old).join(now[i]); });
+			if (!JSON.parse(state).modelData) (t.ids || []).forEach((old, i) => { if (now[i] && old !== now[i]) state = state.split(old).join(now[i]); });
 			this.pushUndo('Recuperar alterações');
 			this.restore(state);
 			for (const k in t.extras || {}) if (t.extras[k] && t.extras[k].length) this.$set(this.project, k, t.extras[k]);

@@ -102,6 +102,87 @@ async function parseBedrockGeometry(json, file, bridge) {
 // .bbmodel (formato de projeto do Blockbench)
 // ======================================================================
 
+// Hierarquia (bones e elementos) do JSON do Blockbench -> nós internos. Também usada a cada edição do modelo
+export function parseOutliner(json, project) {
+	const textureIndex = (ref) => {
+		if (ref === null || ref === undefined || ref === false) return null;
+		if (typeof ref === 'number') return ref >= 0 && ref < project.textures.length ? ref : null;
+		const idx = project.textures.findIndex(t => t.uuid === ref);
+		return idx >= 0 ? idx : null;
+	};
+
+	// Elementos
+	const elements = new Map();
+	let unsupported = 0;
+	for (const el of json.elements || []) {
+		const type = el.type || 'cube';
+		const base = {
+			uuid: el.uuid || (Object.isFrozen(el) ? uuid() : (el.uuid = uuid())), // sem id no arquivo: passa a ter
+			name: el.name || type,
+			origin: vec3(el.origin),
+			rotation: vec3(el.rotation),
+			visible: el.visibility !== false,
+		};
+		if (type === 'cube') {
+			const faces = {};
+			for (const dir of FACE_NAMES) {
+				const f = el.faces && el.faces[dir];
+				if (!f || f.enabled === false || f.texture === null) continue; // null = face vazia no Blockbench
+				faces[dir] = {
+					uv: Array.isArray(f.uv) ? f.uv.map(Number) : [0, 0, 0, 0],
+					texture: textureIndex(f.texture),
+					rotation: Number(f.rotation) || 0,
+				};
+			}
+			elements.set(base.uuid, Object.assign(base, {
+				kind: 'cube',
+				from: vec3(el.from),
+				to: vec3(el.to),
+				inflate: Number(el.inflate) || 0,
+				faces,
+			}));
+		} else if (type === 'mesh') {
+			const faces = {};
+			for (const key in el.faces || {}) {
+				const f = el.faces[key];
+				faces[key] = { vertices: f.vertices || [], uv: f.uv || {}, texture: textureIndex(f.texture) };
+			}
+			elements.set(base.uuid, Object.assign(base, { kind: 'mesh', vertices: el.vertices || {}, faces }));
+		} else {
+			// Localizadores e outros: não são desenhados, mas aparecem na hierarquia do modo Modelar e ficam no arquivo
+			elements.set(base.uuid, Object.assign(base, { kind: 'point', type, origin: vec3(el.position || el.origin || el.from) }));
+			if (type !== 'locator' && type !== 'null_object') unsupported++;
+		}
+	}
+	// Outliner
+	const used = new Set();
+	const groupsByUuid = new Map((json.groups || []).map(g => [g.uuid, g]));
+	const parseOutlinerNode = (entry) => {
+		if (typeof entry === 'string') {
+			const el = elements.get(entry);
+			if (el) used.add(entry);
+			return el || null;
+		}
+		if (!entry || typeof entry !== 'object') return null;
+		// Formatos novos guardam os dados do grupo em json.groups e apenas a hierarquia no outliner
+		const data = Object.assign({}, groupsByUuid.get(entry.uuid) || {}, entry);
+		return {
+			kind: 'group',
+			uuid: data.uuid || (Object.isFrozen(entry) ? uuid() : (entry.uuid = uuid())),
+			name: data.name || 'group',
+			origin: vec3(data.origin),
+			rotation: vec3(data.rotation),
+			visible: data.visibility !== false,
+			children: (data.children || []).map(parseOutlinerNode).filter(Boolean),
+		};
+	};
+	const outliner = (json.outliner || []).map(parseOutlinerNode).filter(Boolean);
+	for (const [id, el] of elements) {
+		if (!used.has(id)) outliner.push(el);
+	}
+	return { outliner, unsupported };
+}
+
 function parseBBModel(json, file) {
 	const meta = json.meta || {};
 	const resolution = json.resolution || { width: 16, height: 16 };
@@ -143,82 +224,10 @@ function parseBBModel(json, file) {
 			frameOrder: tex.frame_order || '',
 		});
 	});
-	const textureIndex = (ref) => {
-		if (ref === null || ref === undefined || ref === false) return null;
-		if (typeof ref === 'number') return ref >= 0 && ref < project.textures.length ? ref : null;
-		const idx = project.textures.findIndex(t => t.uuid === ref);
-		return idx >= 0 ? idx : null;
-	};
-
-	// Elementos
-	const elements = new Map();
-	let unsupported = 0;
-	for (const el of json.elements || []) {
-		const type = el.type || 'cube';
-		const base = {
-			uuid: el.uuid || uuid(),
-			name: el.name || type,
-			origin: vec3(el.origin),
-			rotation: vec3(el.rotation),
-			visible: el.visibility !== false,
-		};
-		if (type === 'cube') {
-			const faces = {};
-			for (const dir of FACE_NAMES) {
-				const f = el.faces && el.faces[dir];
-				if (!f || f.enabled === false || f.texture === null) continue; // null = face vazia no Blockbench
-				faces[dir] = {
-					uv: Array.isArray(f.uv) ? f.uv.map(Number) : [0, 0, 0, 0],
-					texture: textureIndex(f.texture),
-					rotation: Number(f.rotation) || 0,
-				};
-			}
-			elements.set(base.uuid, Object.assign(base, {
-				kind: 'cube',
-				from: vec3(el.from),
-				to: vec3(el.to),
-				inflate: Number(el.inflate) || 0,
-				faces,
-			}));
-		} else if (type === 'mesh') {
-			const faces = {};
-			for (const key in el.faces || {}) {
-				const f = el.faces[key];
-				faces[key] = { vertices: f.vertices || [], uv: f.uv || {}, texture: textureIndex(f.texture) };
-			}
-			elements.set(base.uuid, Object.assign(base, { kind: 'mesh', vertices: el.vertices || {}, faces }));
-		} else if (type !== 'locator' && type !== 'null_object') {
-			unsupported++; // localizadores não aparecem, mas ficam no arquivo salvo
-		}
-	}
+	const { outliner, unsupported } = parseOutliner(json, project);
+	project.outliner = outliner;
 	if (unsupported) project.warnings.push(`${unsupported} elemento(s) de tipo não suportado foram ignorados (ex.: locators, texto).`);
-
-	// Outliner
-	const used = new Set();
-	const groupsByUuid = new Map((json.groups || []).map(g => [g.uuid, g]));
-	const parseOutlinerNode = (entry) => {
-		if (typeof entry === 'string') {
-			const el = elements.get(entry);
-			if (el) used.add(entry);
-			return el || null;
-		}
-		if (!entry || typeof entry !== 'object') return null;
-		// Formatos novos guardam os dados do grupo em json.groups e apenas a hierarquia no outliner
-		const data = Object.assign({}, groupsByUuid.get(entry.uuid) || {}, entry);
-		return {
-			kind: 'group',
-			uuid: data.uuid || uuid(),
-			name: data.name || 'group',
-			origin: vec3(data.origin),
-			rotation: vec3(data.rotation),
-			visible: data.visibility !== false,
-			children: (data.children || []).map(parseOutlinerNode).filter(Boolean),
-		};
-	};
-	project.outliner = (json.outliner || []).map(parseOutlinerNode).filter(Boolean);
-	for (const [id, el] of elements) {
-		if (!used.has(id)) project.outliner.push(el);
-	}
+	project.modelRev = 0; // muda a cada edição do modelo (modo Modelar)
 
 	// Animações
 	for (const anim of json.animations || []) {
@@ -508,6 +517,6 @@ function defaultJavaUV(dir, from, to) {
 
 export function countElements(nodes) {
 	let n = 0;
-	for (const node of nodes) n += node.kind === 'group' ? countElements(node.children) : 1;
+	for (const node of nodes) n += node.kind === 'group' ? countElements(node.children) : node.kind === 'point' ? 0 : 1;
 	return n;
 }

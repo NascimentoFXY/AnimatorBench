@@ -404,6 +404,18 @@ export class Viewport {
 			if (this.gizmo.object && this.onGizmoChange) this.onGizmoChange(this.gizmo.object, this.gizmo.getMode());
 		});
 		this.setupCircularRotation();
+		this.modeling = false;
+		this.modelHandle = new THREE.Group();
+		this.scene.add(this.modelHandle);
+		const pts = [], cols = [];
+		[[1, .32, .3], [.42, .88, .42], [.35, .6, 1]].forEach((c, i) => { for (const s of [-1, 1]) { pts.push(new THREE.Vector3().setComponent(i, s * 1.5)); cols.push(...c); } });
+		const geo = new THREE.BufferGeometry().setFromPoints(pts);
+		geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+		this.modelPivot = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true }));
+		this.modelPivot.renderOrder = 9;
+		this.modelPivot.raycast = () => {};
+		this.modelPivot.visible = false;
+		this.scene.add(this.modelPivot);
 	}
 
 	// Rotação circular: o ângulo segue o mouse girando em volta do centro do gizmo
@@ -570,7 +582,7 @@ export class Viewport {
 	// ------------------------------------------------------------------
 
 	startGrab(uuid) {
-		const obj = uuid ? this.objectsByUuid.get(uuid) : null;
+		const obj = this.modeling ? this.gizmo.object : uuid ? this.objectsByUuid.get(uuid) : null;
 		if (!obj || this.grab) return false;
 		if (this.onGizmoPrepare) { this.onGizmoPrepare(); this.modelRoot.updateMatrixWorld(true); }
 		const el = this.renderer.domElement;
@@ -782,16 +794,23 @@ export class Viewport {
 	// ------------------------------------------------------------------
 
 	clear() {
-		this.select(null);
 		this.gizmo.detach();
-		this.modelRoot.traverse(obj => {
-			if (obj.geometry) obj.geometry.dispose();
-		});
-		this.modelRoot.clear();
+		this.clearModel();
 		this.materials.forEach(m => m.dispose());
 		this.textures.forEach(t => t && t.dispose());
 		this.materials = [];
 		this.textures = [];
+	}
+
+	// Só a geometria: texturas, materiais e câmera ficam
+	clearModel() {
+		this.select(null);
+		this.modelRoot.traverse(obj => {
+			if (obj.geometry) obj.geometry.dispose();
+		});
+		this.modelRoot.clear();
+		(this.meshMaterials || []).forEach(m => m.dispose());
+		this.meshMaterials = [];
 		this.objectsByUuid.clear();
 		if (this.controlLines) this.controlLines.clear();
 		this.bones = [];
@@ -804,12 +823,45 @@ export class Viewport {
 		this.project = project;
 		await this.createMaterials(project);
 		this.modelRoot.position.fromArray(project.offset);
-		for (const node of project.outliner) {
+		this.buildModel(project.outliner);
+		if (frame) this.frameModel();
+	}
+
+	// Monta (ou remonta, no modo Modelar) os objetos a partir da hierarquia
+	buildModel(outliner) {
+		if (this.gizmo.object !== this.modelHandle) this.gizmo.detach();
+		this.clearModel();
+		for (const node of outliner) {
 			const obj = this.buildNode(node, [0, 0, 0]);
 			if (obj) this.modelRoot.add(obj);
 		}
 		this.syncLocators();
-		if (frame) this.frameModel();
+	}
+
+	// Alça do modo Modelar: um ponto solto na cena que o gizmo e o G arrastam; o app aplica no modelo.
+	// Posição no espaço do modelo; null solta o gizmo
+	setModelHandle(position, quaternion, mode) {
+		if (!position) { this.modelPivot.visible = false; this.gizmo.detach(); return; }
+		this.modelHandle.position.fromArray(position).add(this.modelRoot.position);
+		this.modelHandle.quaternion.copy(quaternion);
+		this.modelHandle.updateMatrixWorld(true);
+		this.gizmo.setMode(mode);
+		this.gizmo.setSpace('local');
+		this.gizmo.attach(this.modelHandle);
+	}
+
+	// Marca do pivô do que está selecionado
+	setModelPivot(position, quaternion) {
+		this.modelPivot.visible = !!position;
+		if (!position) return;
+		this.modelPivot.position.fromArray(position).add(this.modelRoot.position);
+		this.modelPivot.quaternion.copy(quaternion);
+	}
+
+	// Lado em que o eixo do gizmo foi pego: -1 na seta negativa, 1 na positiva
+	handleSide(axis) {
+		const unit = new THREE.Vector3().setComponent(axis, 1).applyQuaternion(this.modelHandle.quaternion);
+		return this.gizmo.pointStart && this.gizmo.pointStart.dot(unit) < 0 ? -1 : 1;
 	}
 
 	async createMaterials(project) {
@@ -914,7 +966,7 @@ export class Viewport {
 			node.origin[1] - parentOrigin[1],
 			node.origin[2] - parentOrigin[2]
 		);
-		obj.rotation.order = 'ZYX';
+		obj.rotation.order = node.kind === 'mesh' ? 'XYZ' : 'ZYX'; // como no Blockbench
 		obj.rotation.set(node.rotation[0] * DEG, node.rotation[1] * DEG, node.rotation[2] * DEG);
 		obj.visible = node.visible;
 		obj.userData.basePosition = obj.position.clone();
@@ -1004,7 +1056,7 @@ export class Viewport {
 		const doubleSided = materials.map(m => {
 			const clone = m.clone();
 			clone.side = THREE.DoubleSide;
-			this.materials.push(clone);
+			this.meshMaterials.push(clone);
 			return clone;
 		});
 		const mesh = new THREE.Mesh(geometry, doubleSided.length ? doubleSided : this.missingMaterial);
@@ -1053,7 +1105,7 @@ export class Viewport {
 			for (const [id, name, position, kind] of helpers) {
 				const obj = this.buildLocator(id, name, position, kind);
 				// Alvo e pole só existem enquanto o modificador está ativo (antes do bake)
-				obj.visible = mod.enabled;
+				obj.visible = mod.enabled && !this.modeling;
 				this.modelRoot.add(obj);
 				this.locators.set(id, obj);
 				this.objectsByUuid.set(id, obj);
@@ -1122,7 +1174,7 @@ export class Viewport {
 				this.scene.add(line);
 				this.modifierLines.set(id, line);
 			}
-			line.visible = enabled;
+			line.visible = enabled && !this.modeling;
 			const pos = line.geometry.attributes.position;
 			const a = from.getWorldPosition(new THREE.Vector3()), b = to.getWorldPosition(new THREE.Vector3());
 			pos.setXYZ(0, a.x, a.y, a.z); pos.setXYZ(1, b.x, b.y, b.z);
