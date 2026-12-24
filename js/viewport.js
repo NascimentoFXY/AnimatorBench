@@ -18,6 +18,7 @@ const FACE_CORNERS = {
 	up: [[0, 1, 0], [1, 1, 0], [0, 1, 1], [1, 1, 1]],
 	down: [[0, 0, 1], [1, 0, 1], [0, 0, 0], [1, 0, 0]],
 };
+const CLICK_THROUGH_ALPHA = 10; // de 0 a 255: até aqui o clique atravessa o pixel
 const OPPOSITE_FACE = { north: 'south', south: 'north', east: 'west', west: 'east', up: 'down', down: 'up' };
 const FACE_NORMALS = {
 	north: [0, 0, -1], south: [0, 0, 1], east: [1, 0, 0], west: [-1, 0, 0], up: [0, 1, 0], down: [0, -1, 0],
@@ -869,6 +870,7 @@ export class Viewport {
 		// pode escolher o seu
 		const sideOf = (sides) => (sides === 'front' || (sides !== 'double' && project.modelFormat === 'java_block') ? THREE.FrontSide : THREE.DoubleSide);
 		this.frontMaterials = new Map();
+		this.backMaterials = new Map();
 		this.missingMaterial = new THREE.MeshLambertMaterial({ color: 0x9e9ea8, side: sideOf() });
 		this.materials.push(this.missingMaterial);
 		this.textureMaterials = [];
@@ -938,6 +940,21 @@ export class Viewport {
 		return front;
 	}
 
+	// Versão que só desenha o verso, um pouco atrás: aparece onde a face do outro lado é transparente
+	backOnly(material) {
+		let back = this.backMaterials.get(material);
+		if (!back) {
+			back = material.clone();
+			back.side = THREE.BackSide;
+			back.polygonOffset = true;
+			back.polygonOffsetFactor = 1;
+			back.polygonOffsetUnits = 4;
+			this.materials.push(back);
+			this.backMaterials.set(material, back);
+		}
+		return back;
+	}
+
 	uvSizeFor(textureIndex) {
 		const tex = this.project.textures[textureIndex];
 		return tex ? [tex.uvWidth, tex.uvHeight] : [16, 16];
@@ -983,8 +1000,13 @@ export class Viewport {
 
 		const positions = [], normals = [], uvs = [], indices = [];
 		const geometry = new THREE.BufferGeometry();
-		const materials = [];
+		const materials = [], backs = [];
 		let vertexCount = 0;
+		const materialIndex = (material) => {
+			let i = materials.indexOf(material);
+			if (i < 0) { i = materials.length; materials.push(material); }
+			return i;
+		};
 
 		for (const dir in FACE_CORNERS) {
 			const face = cube.faces[dir];
@@ -1003,17 +1025,19 @@ export class Viewport {
 				normals.push(...FACE_NORMALS[dir]);
 				uvs.push(uvByCorner[i][0] / uw, 1 - uvByCorner[i][1] / uh);
 			}
-			// Plano com as duas faces: ficam no mesmo lugar, então cada uma aparece só do seu lado
+			// Plano com as duas faces no mesmo lugar: cada lado mostra a sua e, onde ela é transparente, o verso
+			// da outra (asas com um lado só pintado aparecem dos dois, como no Blockbench)
 			const axis = FACE_NORMALS[dir].findIndex(n => n !== 0);
 			const paired = max[axis] - min[axis] < 1e-3 && cube.faces[OPPOSITE_FACE[dir]];
-			const material = paired ? this.frontOnly(this.materialFor(face.texture)) : this.materialFor(face.texture);
-			let matIndex = materials.indexOf(material);
-			if (matIndex < 0) { matIndex = materials.length; materials.push(material); }
-			geometry.addGroup(indices.length, 6, matIndex);
+			const material = this.materialFor(face.texture);
+			geometry.addGroup(indices.length, 6, materialIndex(paired ? this.frontOnly(material) : material));
+			if (paired && material.side === THREE.DoubleSide) backs.push([indices.length, material]);
 			const b = vertexCount;
 			indices.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
 			vertexCount += 4;
 		}
+		// Os versos por último, para as frentes ganharem
+		for (const [start, material] of backs) geometry.addGroup(start, 6, materialIndex(this.backOnly(material)));
 		geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
 		geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
 		geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
@@ -1475,6 +1499,30 @@ export class Viewport {
 		});
 	}
 
+	// O ponto atingido é um pixel transparente da textura? O clique passa por ele e pega o que está atrás
+	isTransparentHit(hit) {
+		const m = hit.object.material, material = Array.isArray(m) ? m[hit.face.materialIndex] : m;
+		const map = material && material.map;
+		if (!map || !hit.uv) return false;
+		const img = map.image, w = img.width, h = img.height;
+		this.texturePixels = this.texturePixels || new WeakMap();
+		let pixels = this.texturePixels.get(img);
+		if (!pixels) {
+			const canvas = document.createElement('canvas');
+			canvas.width = w;
+			canvas.height = h;
+			const ctx = canvas.getContext('2d', { willReadFrequently: true });
+			ctx.drawImage(img, 0, 0);
+			pixels = ctx.getImageData(0, 0, w, h).data;
+			this.texturePixels.set(img, pixels);
+		}
+		// repeat/offset: quadro atual das texturas animadas
+		const u = hit.uv.x * map.repeat.x + map.offset.x, v = hit.uv.y * map.repeat.y + map.offset.y;
+		const x = THREE.MathUtils.clamp(Math.floor(u * w), 0, w - 1);
+		const y = THREE.MathUtils.clamp(Math.floor((1 - v) * h), 0, h - 1);
+		return pixels[(y * w + x) * 4 + 3] <= CLICK_THROUGH_ALPHA;
+	}
+
 	pick(clientX, clientY) {
 		const rect = this.renderer.domElement.getBoundingClientRect();
 		const pointer = new THREE.Vector2(
@@ -1483,7 +1531,7 @@ export class Viewport {
 		);
 		this.raycaster.setFromCamera(pointer, this.camera);
 		const hits = this.raycaster.intersectObject(this.modelRoot, true)
-			.filter(h => h.object.userData.selectable && isVisibleInTree(h.object));
+			.filter(h => h.object.userData.selectable && isVisibleInTree(h.object) && !this.isTransparentHit(h));
 		const locator = hits.find(h => h.object.userData.locator);
 		if (locator) return locator.object.userData.uuid;
 		// Controles (formas dos bones) têm prioridade sobre os cubos
