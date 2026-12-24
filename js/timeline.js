@@ -8,6 +8,8 @@ export const CHANNEL_LABELS = { rotation: 'Rotação', position: 'Posição', sc
 export const channelClass = (ch) => ch && ch.startsWith('param:') ? 'param' : ch;
 const NAME_WIDTH = 170;
 const PAD = 10; // margem antes do tempo 0
+const EDGE = 48; // faixa (px) nas bordas da trilha em que arrastar rola a timeline
+const EDGE_SPEED = 1400; // px por segundo com o mouse na borda ou além dela
 const TICK_STEPS = [1 / 24, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10];
 
 export default {
@@ -83,47 +85,82 @@ export default {
 		keyframesOf(row, channel) {
 			return row.animator ? row.animator.keyframes.filter(kf => kf.channel === channel) : [];
 		},
-		timeFromEvent(e, rect) {
-			return Math.max(0, (e.clientX - rect.left - PAD) / this.pps);
+		// track: elemento da trilha. O retângulo é lido na hora porque a timeline pode rolar durante o arraste
+		timeFromEvent(e, track) {
+			return Math.max(0, (this.visibleX(e) - track.getBoundingClientRect().left - PAD) / this.pps);
+		},
+		// Posição do mouse presa à parte visível da trilha: o que é arrastado não some além da borda
+		visibleX(e) {
+			const scroller = this.$refs.scroller, left = scroller.getBoundingClientRect().left;
+			return Math.min(left + scroller.clientWidth, Math.max(left + NAME_WIDTH, e.clientX));
+		},
+		// Arraste com o botão pressionado: move(ev, dx), com dx já somando o que a timeline rolou.
+		// Levar o mouse até uma borda da trilha rola para aquele lado, mais rápido quanto mais perto da borda.
+		trackDrag(e, move, up) {
+			const scroller = this.$refs.scroller;
+			const startX = e.clientX, startScroll = scroller.scrollLeft;
+			let last = null, frame = 0, before = 0, rest = 0;
+			const run = () => move(last, this.visibleX(last) - startX + scroller.scrollLeft - startScroll);
+			// -1 a 1: lado e força. Só rola se o mouse foi para aquele lado, para pegar algo já perto da borda sem disparar
+			const pull = () => {
+				const r = scroller.getBoundingClientRect(), x = last.clientX;
+				const left = r.left + NAME_WIDTH, right = r.left + scroller.clientWidth;
+				const force = (d) => Math.min(1, Math.max(0, d / EDGE)) ** 2;
+				if (x > startX + 3) return force(x - (right - EDGE));
+				if (x < startX - 3) return -force(left + EDGE - x);
+				return 0;
+			};
+			const step = (now) => {
+				frame = 0;
+				const p = pull();
+				if (!p) return;
+				rest += p * EDGE_SPEED * Math.min(0.05, (now - before) / 1000);
+				before = now;
+				const px = Math.trunc(rest), old = scroller.scrollLeft;
+				rest -= px;
+				// Limite pelo conteúdo, não pelo scrollWidth: o ponteiro no fim alargaria a área a cada quadro
+				const max = Math.max(0, NAME_WIDTH + this.trackWidth - scroller.clientWidth);
+				if (px) scroller.scrollLeft = Math.max(0, px > 0 ? Math.max(old, Math.min(max, old + px)) : old + px);
+				if (scroller.scrollLeft !== old) run();
+				frame = requestAnimationFrame(step);
+			};
+			const onMove = (ev) => {
+				last = ev;
+				run();
+				if (!frame && pull()) { before = performance.now(); rest = 0; frame = requestAnimationFrame(step); }
+			};
+			const stop = () => { cancelAnimationFrame(frame); frame = 0; };
+			const onUp = (ev) => {
+				stop();
+				window.removeEventListener('mousemove', onMove);
+				window.removeEventListener('mouseup', onUp);
+				window.removeEventListener('blur', stop);
+				if (up) up(ev);
+			};
+			window.addEventListener('mousemove', onMove);
+			window.addEventListener('mouseup', onUp);
+			window.addEventListener('blur', stop);
 		},
 		// Ponteiro do onion skin (triângulo branco na régua)
 		startOnionDrag(e) {
 			if (e.button !== 0) return;
-			const rect = e.currentTarget.parentElement.getBoundingClientRect();
-			const move = (ev) => this.$emit('onion', this.timeFromEvent(ev, rect));
-			const up = () => {
-				window.removeEventListener('mousemove', move);
-				window.removeEventListener('mouseup', up);
-			};
-			window.addEventListener('mousemove', move);
-			window.addEventListener('mouseup', up);
+			const track = e.currentTarget.parentElement;
+			this.trackDrag(e, (ev) => this.$emit('onion', this.timeFromEvent(ev, track)));
 		},
 		// Marcador laranja: arrastar muda a duração da animação
 		startLengthDrag(e) {
 			if (e.button !== 0) return;
-			const rect = e.currentTarget.parentElement.getBoundingClientRect();
+			const track = e.currentTarget.parentElement;
 			this.$emit('length-start');
-			const move = (ev) => this.$emit('set-length', this.timeFromEvent(ev, rect));
-			const up = () => {
-				window.removeEventListener('mousemove', move);
-				window.removeEventListener('mouseup', up);
-			};
-			window.addEventListener('mousemove', move);
-			window.addEventListener('mouseup', up);
+			this.trackDrag(e, (ev) => this.$emit('set-length', this.timeFromEvent(ev, track)));
 		},
 		startScrub(e) {
 			if (e.button !== 0) return;
-			const rect = e.currentTarget.getBoundingClientRect();
+			const track = e.currentTarget;
 			// Ctrl: ignora o snapping de fps (tempo livre entre quadros)
-			this.$emit('seek', this.timeFromEvent(e, rect), e.ctrlKey);
+			this.$emit('seek', this.timeFromEvent(e, track), e.ctrlKey);
 			if (!e.ctrlKey && !e.shiftKey) this.$emit('select-keyframe', null, false);
-			const move = (ev) => this.$emit('seek', this.timeFromEvent(ev, rect), ev.ctrlKey);
-			const up = () => {
-				window.removeEventListener('mousemove', move);
-				window.removeEventListener('mouseup', up);
-			};
-			window.addEventListener('mousemove', move);
-			window.addEventListener('mouseup', up);
+			this.trackDrag(e, (ev) => this.$emit('seek', this.timeFromEvent(ev, track), ev.ctrlKey));
 		},
 		scrollToBone(uuid) {
 			const scroller = this.$refs.scroller;
@@ -139,7 +176,7 @@ export default {
 			if (e.button !== 0) return;
 			const content = this.$refs.content;
 			const crect = content.getBoundingClientRect();
-			const trackRect = e.currentTarget.getBoundingClientRect();
+			const track = e.currentTarget;
 			const additive = e.ctrlKey || e.shiftKey || e.metaKey;
 			const start = [e.clientX - crect.left, e.clientY - crect.top];
 			let moved = false;
@@ -160,18 +197,15 @@ export default {
 				this.$emit('box-select', ids, additive);
 			};
 			const up = () => {
-				window.removeEventListener('mousemove', move);
-				window.removeEventListener('mouseup', up);
 				this.box = null;
 				if (!moved) {
-					this.$emit('seek', this.timeFromEvent(e, trackRect), e.ctrlKey);
+					this.$emit('seek', this.timeFromEvent(e, track), e.ctrlKey);
 					if (!additive) this.$emit('select-keyframe', null, false);
 				} else {
 					this.$emit('box-end');
 				}
 			};
-			window.addEventListener('mousemove', move);
-			window.addEventListener('mouseup', up);
+			this.trackDrag(e, move, up);
 		},
 		startKeyframeDrag(e, row, kf) {
 			if (e.button !== 0) return;
@@ -182,10 +216,8 @@ export default {
 			}
 			// Ctrl: clique soma/remove da seleção; Ctrl + arrastar estica/encolhe os keyframes selecionados
 			if (e.ctrlKey || e.metaKey) {
-				const startX = e.clientX;
 				let scaling = false;
-				const move = (ev) => {
-					const dx = ev.clientX - startX;
+				const move = (ev, dx) => {
 					if (!scaling && Math.abs(dx) < 3) return;
 					if (!scaling) {
 						scaling = true;
@@ -195,52 +227,41 @@ export default {
 					this.$emit('scale-keyframes', dx / this.pps, kf);
 				};
 				const up = () => {
-					window.removeEventListener('mousemove', move);
-					window.removeEventListener('mouseup', up);
 					if (scaling) this.$emit('drag-end');
 					else this.$emit('select-keyframe', kf.uuid, true);
 				};
-				window.addEventListener('mousemove', move);
-				window.addEventListener('mouseup', up);
+				this.trackDrag(e, move, up);
 				return;
 			}
 			if (!this.selectedSet.has(kf.uuid)) this.$emit('select-keyframe', kf.uuid, false);
 			this.$emit('select-bone', row.target);
 			this.$emit('seek', kf.time);
-			const startX = e.clientX;
 			let dragging = false;
-			const move = (ev) => {
-				const dx = ev.clientX - startX;
+			const move = (ev, dx) => {
 				if (!dragging && Math.abs(dx) < 3) return;
 				if (!dragging) { dragging = true; this.$emit('drag-start'); }
 				this.$emit('drag-keyframes', dx / this.pps, kf);
 			};
 			const up = () => {
-				window.removeEventListener('mousemove', move);
-				window.removeEventListener('mouseup', up);
 				if (dragging) this.$emit('drag-end');
 			};
-			window.addEventListener('mousemove', move);
-			window.addEventListener('mouseup', up);
+			this.trackDrag(e, move, up);
 		},
 		// Marcador: arrastar move; duplo clique renomeia/exclui
 		startMarkerDrag(e, m) {
 			if (e.button !== 0) return;
-			const rect = e.currentTarget.parentElement.getBoundingClientRect();
+			const track = e.currentTarget.parentElement;
 			let started = false;
 			const sx = e.clientX;
 			const move = (ev) => {
 				if (!started && Math.abs(ev.clientX - sx) < 3) return;
-				this.$emit('marker-move', m.id, this.timeFromEvent(ev, rect), !started);
+				this.$emit('marker-move', m.id, this.timeFromEvent(ev, track), !started);
 				started = true;
 			};
 			const up = () => {
-				window.removeEventListener('mousemove', move);
-				window.removeEventListener('mouseup', up);
 				if (!started) this.$emit('seek', m.time);
 			};
-			window.addEventListener('mousemove', move);
-			window.addEventListener('mouseup', up);
+			this.trackDrag(e, move, up);
 		},
 		onWheel(e) {
 			if (!e.ctrlKey) return;
