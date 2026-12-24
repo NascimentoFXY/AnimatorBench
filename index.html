@@ -978,7 +978,7 @@
 		</div>
 	</div>
 	<div class="modal-backdrop" v-if="newAnimDialog" @mousedown.self="newAnimDialog = null">
-		<form class="modal tool-dialog new-anim-dialog" @submit.prevent="submitNewAnimation">
+		<form class="modal tool-dialog new-anim-dialog" novalidate @submit.prevent="submitNewAnimation">
 			<div class="modal-header"><h2>Nova animação</h2><button type="button" class="mini" @click="newAnimDialog = null">×</button></div>
 			<div class="modal-body">
 				<label class="tool-field"><span>Nome</span><input type="text" v-model="newAnimDialog.name" spellcheck="false"></label>
@@ -1019,7 +1019,7 @@
 		</form>
 	</div>
 	<div class="modal-backdrop" v-if="toolDialog" @mousedown.self="toolDialog = null">
-		<form class="modal tool-dialog" @submit.prevent="submitToolDialog">
+		<form class="modal tool-dialog" novalidate @submit.prevent="submitToolDialog">
 			<div class="modal-header"><h2>{{ toolDialog.title }}</h2><button type="button" class="mini" @click="toolDialog = null">×</button></div>
 			<div class="modal-body">
 				<p class="hint-text" v-if="toolDialog.text">{{ toolDialog.text }}</p>

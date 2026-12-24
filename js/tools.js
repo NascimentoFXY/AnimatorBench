@@ -407,7 +407,7 @@ export const toolMethods = {
 		this.openToolDialog({
 			title: 'Decimar keyframes',
 			text: 'Remove keyframes enquanto a curva se afastar menos que a tolerância (graus na rotação, px na posição). Vale para os keyframes selecionados, ou os bones selecionados, ou tudo.',
-			fields: [{ key: 'tol', label: 'Tolerância', type: 'number', value: 0.5, step: 0.1, min: 0.01 }],
+			fields: [{ key: 'tol', label: 'Tolerância', type: 'number', value: 0.5, step: 0.1, min: 0 }],
 			ok: 'Decimar',
 			run: (v) => { const n = this.simplifyKeys(Math.max(0.01, Number(v.tol) || 0.5), 'Decimar keyframes'); this.flash(n + ' keyframe(s) removido(s).', 'info'); },
 		});
@@ -756,6 +756,14 @@ export const toolMethods = {
 		const d = this.toolDialog;
 		if (!d) return;
 		this.toolDialog = null;
+		// O step é só o passo das setas: qualquer valor vale, dentro dos limites (step 1 = inteiro; vazio = o inicial)
+		for (const f of d.fields) {
+			if (f.type !== 'number') continue;
+			const x = d.values[f.key];
+			let n = x === '' || x === null || !Number.isFinite(Number(x)) ? f.value : Number(x);
+			if (f.step === 1) n = Math.round(n);
+			d.values[f.key] = Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, n));
+		}
 		d.run(d.values);
 	},
 	toolDialogExtra() {
@@ -1452,7 +1460,7 @@ Object.assign(toolMethods, {
 		if (name && this.project.animations.some(a => a.name === name)) { this.flash('Já existe uma animação com esse nome.'); return; }
 		const modifiers = this.newAnimSourceMods.filter(m => d.chosen[m.uuid]).map(m => JSON.parse(JSON.stringify(m)));
 		this.newAnimDialog = null;
-		this.createAnimation(true, { name, length: Number(d.length) || 1, loop: d.loop, modifiers });
+		this.createAnimation(true, { name, length: Math.max(0.05, Number(d.length) || 1), loop: d.loop, modifiers });
 	},
 });
 
