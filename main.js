@@ -349,12 +349,13 @@ ipcMain.handle('dialog:save', async (event, defaultPath, kind) => {
 	});
 	return result.canceled || !result.filePath ? null : result.filePath;
 });
-ipcMain.handle('file:save', (event, filePath, content) => {
+ipcMain.handle('file:save', async (event, filePath, content) => {
 	ownWrites.set(path.resolve(filePath), Date.now()); // não avisa "alterado no disco" pelo próprio salvamento
 	if (!/\.(abmodel|bbmodel|json|ablib)$/i.test(filePath)) throw new Error('Extensão inválida: use .abmodel, .bbmodel ou .animation.json');
 	const tmp = filePath + '.tmp';
-	fs.writeFileSync(tmp, content, 'utf8');
-	fs.renameSync(tmp, filePath); // grava inteiro ou nada (não corrompe o arquivo se algo falhar)
+	await fs.promises.writeFile(tmp, content, 'utf8'); // sem travar a janela
+	ownWrites.set(path.resolve(filePath), Date.now());
+	await fs.promises.rename(tmp, filePath); // grava inteiro ou nada (não corrompe o arquivo se algo falhar)
 	if (!/\.(json|ablib)$/i.test(filePath)) addRecent(filePath); // animações exportadas não entram nos recentes
 	return { path: filePath, name: path.basename(filePath) };
 });
@@ -400,23 +401,23 @@ ipcMain.handle('dialog:pick-folder', async (event, title) => {
 	return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
 });
 // Modelos com animações dentro da pasta (e subpastas, até 4 níveis)
-ipcMain.handle('style:list-files', (event, dir) => {
+ipcMain.handle('style:list-files', async (event, dir) => {
 	const out = [];
-	const walk = (d, depth) => {
+	const walk = async (d, depth) => {
 		let entries;
-		try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+		try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch (e) { return; }
 		for (const e of entries) {
 			const p = path.join(d, e.name);
-			if (e.isDirectory()) { if (depth < 4 && !e.name.startsWith('.') && e.name !== 'node_modules') walk(p, depth + 1); continue; }
+			if (e.isDirectory()) { if (depth < 4 && !e.name.startsWith('.') && e.name !== 'node_modules') await walk(p, depth + 1); continue; }
 			if (!/\.(abmodel|bbmodel)$/i.test(e.name)) continue;
 			try {
-				const st = fs.statSync(p);
+				const st = await fs.promises.stat(p);
 				if (st.size > 40 * 1024 * 1024) continue;
-				out.push({ path: p, name: e.name, mtime: st.mtimeMs, content: fs.readFileSync(p, 'utf8') });
+				out.push({ path: p, name: e.name, mtime: st.mtimeMs, content: await fs.promises.readFile(p, 'utf8') });
 			} catch (err) { /* ilegível: ignora */ }
 		}
 	};
-	if (dir && fs.existsSync(dir)) walk(path.resolve(dir), 0);
+	if (dir && fs.existsSync(dir)) await walk(path.resolve(dir), 0);
 	return out;
 });
 const styleSkillFile = () => path.join(app.getPath('home'), '.claude', 'skills', 'animatorbench-style', 'SKILL.md');

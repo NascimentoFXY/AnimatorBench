@@ -2,6 +2,7 @@
 // gera um SKILL.md com o "jeito de animar" dele, em números (duração, amplitude de cada parte do corpo,
 // atraso entre as partes, espaçamento e interpolação dos keyframes, modificadores) e com amostras de
 // keyframes. O Claude lê esse arquivo (~/.claude/skills/animatorbench-style/SKILL.md) para animar igual.
+import { loadModelFile } from './formats.js';
 
 export const SKILL_NAME = 'animatorbench-style';
 const NOTES_START = '<!-- notas-do-usuario:inicio -->';
@@ -231,6 +232,19 @@ export function analyzeFolder(files) {
 		fileList.push({ path: f.path, name: f.name, animations: used });
 	}
 	return { animations: [...byKey.values()], files: fileList };
+}
+
+// Dos arquivos da pasta (nome, caminho, data e conteúdo) ao texto da skill
+export async function buildStyleSkill(list, folder, oldContent) {
+	const files = [];
+	for (const f of list) {
+		try {
+			const project = await loadModelFile({ name: f.name, path: f.path, content: f.content }, null);
+			if (project && project.animations) files.push({ ...f, content: null, project });
+		} catch (e) { /* arquivo inválido: ignora */ }
+	}
+	const result = analyzeFolder(files);
+	return { md: result.animations.length ? buildSkillMarkdown(result, folder, oldContent) : '', animations: result.animations.length, files: result.files.filter(f => f.animations).length };
 }
 
 // ---------- Markdown ----------

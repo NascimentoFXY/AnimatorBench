@@ -8,12 +8,13 @@ import { prepareAnimation, applyAnimation, advanceTime, sampleChannel, bezierHan
 import GraphPanel from './graph.js';
 import TimelinePanel, { CHANNELS, CHANNEL_LABELS, channelClass } from './timeline.js';
 import { MODIFIER_TYPES, createFakeParent, canFakeParent, inputBones, withoutFakeParent, POLE_DIRECTIONS, createIK, limbTip, ikEffectorLocal, virtualThighLength, createPhysics, createLookAt, LOOK_AXES, createLimitRotation, createNoise, globalAngles, SIM_TYPES, evaluationOrder, simulatePhysics, affectedBones, adjustableBones, boneAngles, ANIMATABLE_PARAMS } from './modifiers.js';
+import { fitRotationCurves } from './bake-fit.js';
 import { createRigidBody, simulateRigidBody, boneHitbox } from './rigidbody.js';
 import { CONTROL_SHAPES, CONTROL_COLORS, defaultControl, shapeIconPath, sideColor } from './controls.js';
 import { addToValue, compileMolang, evalMolang, isMolangText, pointWithValues, MOLANG_PRESETS } from './molang.js';
 import { installMolangAutocomplete } from './molang-autocomplete.js';
 import { MolangField } from './molang-field.js';
-import { analyzeFolder, buildSkillMarkdown } from './stylegen.js';
+import { buildStyleSkill } from './stylegen.js';
 import { toolData, toolComputed, toolMethods, setToolContext } from './tools.js';
 import { ACTIONS, loadKeybinds, saveKeybinds, defaultKeybinds, eventToCombo, formatCombo } from './keybinds.js';
 
@@ -118,254 +119,63 @@ function loadSettings() {
 	try { return Object.assign(defaults, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')); } catch (e) { return defaults; }
 }
 
-// Bake enxuto: poucos keyframes "catmullrom" (a curva suave do Blockbench) que reproduzem o resultado
-// dentro da tolerância (graus, ângulo real da rotação), conferido em todas as amostras (inclusive
-// entre os quadros). Decimação: começa com um keyframe por quadro e testa, um a um, se o movimento
-// daquele trecho pode ser feito SEM ele: os valores dos keyframes vizinhos são reotimizados (mínimos
-// quadrados) para a curva suave cobrir o trecho; se todas as amostras ficam dentro da tolerância, o
-// keyframe sai. Assim um movimento que 2 ou 3 keyframes suaves fazem fica com 2 ou 3 keyframes.
-function catmullWeights(a) {
-	const a2 = a * a, a3 = a2 * a;
-	return [0.5 * (-a + 2 * a2 - a3), 0.5 * (2 - 5 * a2 + 3 * a3), 0.5 * (a + 4 * a2 - 3 * a3), 0.5 * (-a2 + a3)];
+// Bakes prontos por projeto: uuid da animação → { key, result }. Só a animação que mudou é refeita ao salvar
+const bakeStore = new WeakMap();
+// Devolve o controle à interface por um instante (setTimeout atrasa 1 s com a janela minimizada ou encoberta)
+const breathe = () => new Promise(done => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); done(); }; c.port2.postMessage(0); });
+const plainEuler = (e) => ({ x: e.x, y: e.y, z: e.z });
+// Ajuste das curvas em workers. Se eles não puderem ser criados, a conta é feita aqui mesmo
+let fitWorkers = null, fitId = 0;
+const fitJobs = new Map(); // id → { run, done, fail, worker }
+function dropWorkers() {
+	const jobs = [...fitJobs.values()];
+	fitJobs.clear();
+	(fitWorkers || []).forEach(w => w.terminate());
+	fitWorkers = [];
+	for (const j of jobs) { try { j.done(j.run()); } catch (e) { j.fail(e); } }
 }
-// Resolve M·X = B (M pequeno e simétrico; B com 3 colunas)
-function solveSmall(M, B) {
-	const K = M.length;
-	for (let c = 0; c < K; c++) {
-		let p = c;
-		for (let r = c + 1; r < K; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
-		[M[c], M[p]] = [M[p], M[c]]; [B[c], B[p]] = [B[p], B[c]];
-		const d = M[c][c];
-		if (Math.abs(d) < 1e-12) return null;
-		for (let r = c + 1; r < K; r++) {
-			const k = M[r][c] / d;
-			for (let j = c; j < K; j++) M[r][j] -= k * M[c][j];
-			for (let j = 0; j < 3; j++) B[r][j] -= k * B[c][j];
-		}
-	}
-	const X = Array.from({ length: K }, () => [0, 0, 0]);
-	for (let r = K - 1; r >= 0; r--) for (let j = 0; j < 3; j++) {
-		let v = B[r][j];
-		for (let c = r + 1; c < K; c++) v -= M[r][c] * X[c][j];
-		X[r][j] = v / M[r][r];
-	}
-	return X;
-}
-// Ajuste de VÁRIOS bones juntos, em uma GRADE REGULAR de keyframes compartilhada (tracks:
-// [{ points, base, inv }], todos amostrados nos mesmos tempos). Keyframes desencontrados ou amontoados
-// (um por quadro num trecho, longe no outro) fazem a curva suave (catmull-rom) oscilar entre eles: o
-// movimento treme. Aqui:
-// 1. keyframes a cada N quadros, iguais em todos os bones do grupo (colunas alinhadas na timeline);
-// 2. os valores de todos são ajustados juntos (mínimos quadrados) com uma leve penalidade de
-//    curvatura, que tira o vai-e-volta sem afastar a curva do resultado;
-// 3. só o trecho que passa da tolerância ganha um keyframe no meio (e é reajustado);
-// 4. testa vários N e fica com o que dá menos keyframes (empate: o espaçamento maior).
-// loop: a curva suave emenda o fim no começo (como no Blockbench).
-// springy (física): o balanço é o movimento, não ruído. Sem suavizar a amostra nem fixar cantos, com
-// espaçamento sempre igual (mudar o espaçamento muda a velocidade da curva no keyframe: dá um tranco) e
-// conferindo também a VELOCIDADE, não só o ângulo: é ela que deixa o movimento "duro" quando se perde.
-// Faixas com position: true são de posição (px): 1° de precisão vale 0,2 px.
-const PX_TO_DEG = 5;
-function fitRotationCurves(tracksIn, tolerance, { loop = false, springy = false } = {}) {
-	const n = tracksIn[0].points.length;
-	const keyIdx0 = tracksIn[0].points.map((p, i) => i).filter(i => tracksIn[0].points[i].key !== false || i === 0 || i === n - 1);
-	const perFrame = keyIdx0.length > 1 ? Math.max(1, Math.round((n - 1) / (keyIdx0.length - 1))) : 1;
-	// Cantos: quadros onde a velocidade muda de repente em algum bone do grupo (ex.: o joelho chega no
-	// limite e para; o pé encosta no chão). Viram keyframes fixos ("âncoras") e a suavização não passa por
-	// eles: o canto continua seco, sem a curva passar do ponto
-	const anchorSet = new Set([0, n - 1]);
-	if (!springy) {
-		const acc = keyIdx0.map(() => 0);
-		for (const tr of tracksIn) for (let x = 1; x < keyIdx0.length - 1; x++) {
-			const p0 = tr.points[keyIdx0[x - 1]].v, p1 = tr.points[keyIdx0[x]].v, p2 = tr.points[keyIdx0[x + 1]].v;
-			for (let c = 0; c < 3; c++) acc[x] = Math.max(acc[x], Math.abs(p2[c] - 2 * p1[c] + p0[c]) * (tr.position ? PX_TO_DEG : 1));
-		}
-		const thr = Math.max(3, tolerance * 3);
-		for (let x = 1; x < keyIdx0.length - 1; x++) if (acc[x] > thr && acc[x] >= acc[x - 1] && acc[x] >= acc[x + 1]) anchorSet.add(keyIdx0[x]);
-	}
-	const anchorsSorted = [...anchorSet].sort((p, q2) => p - q2);
-	const spanOf = new Array(n); { let sp = 0; for (let i = 0; i < n; i++) { while (sp < anchorsSorted.length - 1 && i > anchorsSorted[sp + 1]) sp++; spanOf[i] = sp; } }
-	// Alvo levemente suavizado (gaussiana de ~1 quadro, dentro de cada trecho entre âncoras): tremidas de um
-	// quadro do resultado (IK preso num Limit Rotation, física) não viram keyframe por quadro
-	const sigma = perFrame, radius = Math.ceil(sigma * 2.5);
-	const kern = []; for (let d = -radius; d <= radius; d++) kern.push(Math.exp(-(d * d) / (2 * sigma * sigma)));
-	const tracks = springy ? tracksIn : tracksIn.map(tr => ({ ...tr, points: tr.points.map((p, i) => {
-		if (anchorSet.has(i)) return p;
-		const lo = anchorsSorted[spanOf[i]], hi = anchorsSorted[Math.min(anchorsSorted.length - 1, spanOf[i] + 1)];
-		const v = [0, 0, 0]; let ws = 0;
-		for (let d = -radius; d <= radius; d++) {
-			const j = i + d;
-			if (j < lo || j > hi) continue;
-			const w = kern[d + radius];
-			ws += w; for (let c = 0; c < 3; c++) v[c] += w * tr.points[j].v[c];
-		}
-		return { t: p.t, key: p.key, v: v.map(x => x / ws) };
-	}) }));
-	const pts = tracks[0].points;
-	const keyIdx = pts.map((p, i) => i).filter(i => pts[i].key !== false || i === 0 || i === n - 1);
-	const out = (idx, vals, interpolation) => tracks.map((tr, ti) => idx.map((i, x) => ({ t: pts[i].t, v: vals[ti][x], interpolation })));
-	if (keyIdx.length <= 2) return out(keyIdx, tracks.map(tr => keyIdx.map(i => tr.points[i].v.slice())), 'linear');
-	const targets = tracks.map(tr => tr.position ? null : tr.points.map(p => rotationToQuat(p.v, tr.base, tr.inv, new THREE.Quaternion())));
-	const tol = tolerance * Math.PI / 180;
-	const q = new THREE.Quaternion();
-	// Ajusta os valores (pontas fixas nas amostras) e mede o erro de cada trecho entre keyframes.
-	// ready: valores prontos (só mede)
-	const fit = (idx, smooth = 1, ready = null) => {
-		const K = idx.length, F = K - 2, wrap = loop && K >= 3;
-		const vals = [], segMax = new Array(K - 1).fill(0), segSq = new Array(K - 1).fill(0), segN = new Array(K - 1).fill(0);
-		// pesos catmull de cada amostra (iguais para todos os bones)
-		const rows = [];
-		let seg = 0;
-		for (let k = 0; k < n; k++) {
-			while (seg < K - 2 && idx[seg + 1] <= k) seg++;
-			const t0 = pts[idx[seg]].t, t1 = pts[idx[seg + 1]].t;
-			const w = catmullWeights(Math.min(1, Math.max(0, (pts[k].t - t0) / Math.max(t1 - t0, 1e-9))));
-			rows.push({ k, seg, id4: [seg > 0 ? seg - 1 : wrap ? K - 2 : seg, seg, seg + 1, seg + 2 < K ? seg + 2 : wrap ? 1 : seg + 1], w });
-		}
-		// suavização: penalidade na 2ª diferença dos valores (proporcional às amostras por trecho)
-		const lambda = smooth * 0.08 * n / Math.max(1, K);
-		for (let ti = 0; ti < tracks.length; ti++) {
-			const points = tracks[ti].points;
-			const ends = [points[idx[0]].v, points[idx[K - 1]].v];
-			const valAt = (p, X) => p === 0 ? ends[0] : p === K - 1 ? ends[1] : X[p - 1];
-			let X = [];
-			if (F > 0 && !ready) {
-				const M = Array.from({ length: F }, () => new Array(F).fill(0));
-				const Bv = Array.from({ length: F }, () => [0, 0, 0]);
-				const addRow = (coef, rhs, weight) => { // coef: Map(p → c), rhs: [3]
-					const fixed = [0, 0, 0];
-					const fr = [];
-					for (const [p, c] of coef) {
-						if (p > 0 && p < K - 1) fr.push([p - 1, c]);
-						else for (let d = 0; d < 3; d++) fixed[d] += c * ends[p === 0 ? 0 : 1][d];
-					}
-					for (const [r, cr] of fr) {
-						for (const [c2, cc] of fr) M[r][c2] += weight * cr * cc;
-						for (let d = 0; d < 3; d++) Bv[r][d] += weight * cr * (rhs[d] - fixed[d]);
-					}
+function fitInBackground(tracks, tolerance, opts) {
+	if (!fitWorkers) {
+		fitWorkers = [];
+		try {
+			const count = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+			for (let i = 0; i < count; i++) {
+				const w = new Worker(new URL('./bake-worker.js', import.meta.url), { type: 'module' });
+				w.jobs = 0;
+				w.onmessage = ({ data }) => {
+					const j = fitJobs.get(data.id);
+					if (!j) return;
+					fitJobs.delete(data.id);
+					w.jobs--;
+					if (data.error) j.fail(new Error(data.error)); else j.done(data.fitted);
 				};
-				for (const { k, id4, w } of rows) {
-					const coef = new Map();
-					for (let m = 0; m < 4; m++) coef.set(id4[m], (coef.get(id4[m]) || 0) + w[m]);
-					addRow(coef, points[k].v, 1);
-				}
-				for (let p = 1; p < K - 1; p++) addRow(new Map([[p - 1, 1], [p, -2], [p + 1, 1]]), [0, 0, 0], lambda);
-				for (let p = 0; p < F; p++) M[p][p] += 1e-6;
-				X = solveSmall(M, Bv) || idx.slice(1, -1).map(i => points[i].v.slice());
+				w.onerror = (e) => { e.preventDefault(); console.warn('Worker do bake indisponível: ' + e.message); dropWorkers(); };
+				fitWorkers.push(w);
 			}
-			const V = ready ? ready[ti] : idx.map((i, p) => valAt(p, X).slice());
-			vals.push(V);
-			for (const { k, seg: sg, id4, w } of rows) {
-				const v = [0, 1, 2].map(d => w[0] * V[id4[0]][d] + w[1] * V[id4[1]][d] + w[2] * V[id4[2]][d] + w[3] * V[id4[3]][d]);
-				const e = tracks[ti].position ? Math.hypot(...v.map((x, d) => x - points[k].v[d])) * PX_TO_DEG * Math.PI / 180
-					: rotationToQuat(v, tracks[ti].base, tracks[ti].inv, q).angleTo(targets[ti][k]);
-				if (e > segMax[sg]) segMax[sg] = e;
-				segSq[sg] += e * e; segN[sg]++;
-				// amostra exatamente num keyframe pertence aos dois trechos
-				if (sg > 0 && k === idx[sg] && e > segMax[sg - 1]) segMax[sg - 1] = e;
-			}
-		}
-		// Erro do trecho (em "tolerâncias"): a média quadrática conta inteira; o pico pode ir a 2× (um canto
-		// entre dois quadros nunca é seguido exatamente, e um pico isolado não aparece no movimento)
-		const segErr = segMax.map((m, sg) => Math.max(segN[sg] ? Math.sqrt(segSq[sg] / segN[sg] / tracks.length) : 0, m / 2));
-		return { vals, segErr, velErr: springy ? velocityError(rows, vals) : 0 };
-	};
-	// Erro da velocidade (quadro a quadro) em relação à velocidade do próprio movimento: 0 = igual, 1 = parado.
-	// Abaixo de ~1 décimo da precisão por quadro ninguém vê: conta como zero (pano quase parado não ganha keyframes)
-	const velocityError = (rows, vals) => {
-		let diff = 0, total = 0, count = 0;
-		for (let ti = 0; ti < tracks.length; ti++) {
-			const V = vals[ti], P = tracks[ti].points, unit = tracks[ti].position ? PX_TO_DEG : 1;
-			let last = null;
-			for (const i of keyIdx) {
-				const { id4, w } = rows[i];
-				const v = [0, 1, 2].map(d => w[0] * V[id4[0]][d] + w[1] * V[id4[1]][d] + w[2] * V[id4[2]][d] + w[3] * V[id4[3]][d]);
-				if (last) for (let d = 0; d < 3; d++) {
-					const real = (P[i].v[d] - P[last.i].v[d]) * unit;
-					diff += ((v[d] - last.v[d]) * unit - real) ** 2; total += real * real; count++;
-				}
-				last = { i, v };
-			}
-		}
-		return Math.sqrt(diff * 3 / Math.max(count, 1)) <= tolerance * 0.2 ? 0 : Math.sqrt(diff / Math.max(total, 1e-9));
-	};
-	// Grade a cada `step` keyframes possíveis, subdividindo só os trechos que passam da tolerância
-	const pos = new Map(keyIdx.map((i, x) => [i, x]));
-	const build = (step) => {
-		// cada trecho entre âncoras é dividido em partes iguais de ~step quadros
-		let idx = [];
-		const anch = anchorsSorted.filter(i => pos.has(i));
-		for (let a = 0; a < anch.length - 1; a++) {
-			const x0 = pos.get(anch[a]), x1 = pos.get(anch[a + 1]);
-			const parts = Math.max(1, Math.round((x1 - x0) / step));
-			for (let p = 0; p < parts; p++) idx.push(keyIdx[x0 + Math.round((x1 - x0) * p / parts)]);
-		}
-		idx.push(keyIdx[keyIdx.length - 1]);
-		idx = [...new Set(idx)].sort((p1, p2) => p1 - p2);
-		// a suavização cede antes de ganhar keyframes: forte, fraca, nenhuma
-		const fitSoft = (list) => {
-			let r = null;
-			for (const sm of [1, 0.25, 0.05, 0]) { r = fit(list, sm); if (Math.max(...r.segErr) <= tol) break; }
-			return r;
-		};
-		let r = fitSoft(idx);
-		for (let it = 0; it < 12; it++) {
-			const add = [];
-			r.segErr.forEach((e, sg) => {
-				if (e <= tol) return;
-				const x0 = pos.get(idx[sg]), x1 = pos.get(idx[sg + 1]);
-				if (x1 - x0 >= 4) add.push(keyIdx[Math.round((x0 + x1) / 2)]); // nunca mais perto que 2 quadros
-			});
-			if (!add.length) break;
-			idx = [...idx, ...add].sort((p1, p2) => p1 - p2);
-			r = fitSoft(idx);
-		}
-		return { idx, vals: r.vals, err: Math.max(...r.segErr) };
-	};
-	if (springy) {
-		const frames = keyIdx.length - 1;
-		const grid = (parts) => {
-			const idx = Array.from({ length: parts + 1 }, (_, p) => keyIdx[Math.round(frames * p / parts)]);
-			return { idx, ...fit(idx, 0.02) };
-		};
-		const err = (r) => Math.max(...r.segErr);
-		const velTol = 0.1 + 0.2 * Math.min(1, tolerance);
-		const finest = grid(Math.max(2, Math.floor(frames / 2))); // nunca mais perto que 2 quadros
-		const limit = Math.max(tol, err(finest) * 2) + 1e-9, velLimit = Math.max(velTol, finest.velErr * 1.5) + 1e-9;
-		let best = finest;
-		for (let parts = 2; parts < frames / 2; parts++) {
-			const r = grid(parts);
-			if (err(r) <= limit && r.velErr <= velLimit) { best = r; break; }
-		}
-		// A grade adaptada (a mesma dos outros modificadores) serve se ficar com menos keyframes e o mesmo movimento
-		const at = new Map(pts.map((p, i) => [p.t, i]));
-		const lean = fitRotationCurves(tracksIn, tolerance, { loop });
-		if (lean[0].length > 2 && lean[0].length < best.idx.length) {
-			const r = { idx: lean[0].map(p => at.get(p.t)), vals: lean.map(l => l.map(p => p.v)) };
-			Object.assign(r, fit(r.idx, 0, r.vals));
-			if (err(r) <= limit * 1.3 && r.velErr <= Math.max(velLimit, best.velErr * 1.4)) best = r;
-		}
-		return out(best.idx, best.vals, 'catmullrom');
+		} catch (e) { console.warn(e); dropWorkers(); }
 	}
-	// Trechos que nem um keyframe por quadro acompanham (ex.: um estalo do IK) ficam com um por quadro
-	// em todas as opções; fora deles vale a tolerância. Fica a opção com menos keyframes.
-	const minStep = keyIdx.length > 5 ? 2 : 1;
-	const floor = build(minStep).err;
-	const limit = Math.max(tol, floor * 1.5) + 1e-9; // onde nem a grade mais fina chega na precisão, aceita até 50% a mais que ela
-	let best = null;
-	const maxStep = Math.max(1, Math.min(Math.floor((keyIdx.length - 1) / 2), 16));
-	for (let step = maxStep; step >= minStep; step--) {
-		const r = build(step);
-		if (r.err > limit) continue;
-		if (!best || r.idx.length < best.idx.length) best = r;
-		if (best.idx.length <= 3) break;
-	}
-	if (!best) best = build(minStep);
-	return out(best.idx, best.vals, 'catmullrom');
+	const run = () => fitRotationCurves(tracks, tolerance, opts);
+	return new Promise((done, fail) => {
+		if (!fitWorkers.length) { try { done(run()); } catch (e) { fail(e); } return; }
+		const id = ++fitId, w = fitWorkers.reduce((x, y) => (y.jobs < x.jobs ? y : x));
+		fitJobs.set(id, { run, done, fail });
+		w.jobs++;
+		w.postMessage({ id, tracks, tolerance, opts });
+	});
 }
-// Um bone só (mesma conta, grupo de 1)
-function fitRotationCurve(points, tolerance, base, inv) {
-	return fitRotationCurves([{ points, base, inv }], tolerance)[0];
+
+// Lê e analisa a pasta de referência num worker que existe só durante a atualização
+function styleInBackground(args) {
+	return new Promise((done, fail) => {
+		let w = null;
+		const here = () => { if (w) w.terminate(); buildStyleSkill(...args).then(done, fail); }; // sem worker: aqui mesmo
+		try {
+			w = new Worker(new URL('./style-worker.js', import.meta.url), { type: 'module' });
+			w.onmessage = ({ data }) => { w.terminate(); if (data.error) fail(new Error(data.error)); else done(data.result); };
+			w.onerror = (e) => { e.preventDefault(); console.warn('Worker da skill indisponível: ' + e.message); here(); };
+			w.postMessage(args);
+		} catch (e) { console.warn(e); here(); }
+	});
 }
 
 function newTab() {
@@ -1316,18 +1126,21 @@ new Vue({
 			} catch (e) { console.error(e); return false; }
 		},
 		async switchTab(index) {
+			await this.whenSaved();
 			if (index === this.activeTab || this.loading) return;
 			this.saveTabState();
 			this.activeTab = index;
 			await this.restoreTabState();
 		},
 		async newTab() {
+			await this.whenSaved();
 			this.saveTabState();
 			this.tabs.push(newTab());
 			this.activeTab = this.tabs.length - 1;
 			await this.restoreTabState();
 		},
 		async closeTab(index) {
+			await this.whenSaved();
 			// Alterações não salvas: pergunta antes (salvar e fechar / fechar sem salvar / cancelar)
 			if (this.confirmUnsaved && this.isDirty(this.tabProject(index))) {
 				const choice = await this.askUnsaved('Fechar aba', [this.tabProject(index).name], 'Salvar e fechar');
@@ -1382,6 +1195,7 @@ new Vue({
 		// Fechar a janela (X, Alt+F4, Sair): pergunta se alguma aba tem alterações não salvas
 		async requestQuit() {
 			if (this.closePrompt) return;
+			await this.whenSaved();
 			const dirty = this.confirmUnsaved ? this.dirtyTabs() : [];
 			if (dirty.length) {
 				const choice = await this.askUnsaved('Sair do AnimatorBench', dirty.map(i => this.tabProject(i).name), dirty.length > 1 ? 'Salvar tudo e sair' : 'Salvar e sair');
@@ -1404,7 +1218,7 @@ new Vue({
 		// (abertos de .bbmodel/.geo.json) não são gravados: o aviso pede um "Salvar" uma vez.
 		async autosave() {
 			const p = this.project;
-			if (!p || !this.isDirty(p) || this.loading || this.closePrompt) return;
+			if (!p || this.saving || !this.isDirty(p) || this.loading || this.closePrompt) return;
 			// Não interrompe uma reprodução nem um arraste: tenta de novo em 15 s
 			if (this.playing || this.mouseHeld || (viewport && viewport.grabbing)) { setTimeout(() => this.autosave(), 15000); return; }
 			if (!/\.abmodel$/i.test(p.path || '')) {
@@ -1431,6 +1245,7 @@ new Vue({
 		},
 		// opts.replace: recarrega na aba atual (arquivo alterado no disco)
 		async openFile(file, opts = {}) {
+			await this.whenSaved();
 			// Se o arquivo já está aberto em outra aba, apenas troca para ela
 			const existing = opts.replace ? -1 : this.tabs.findIndex((t, i) => (i === this.activeTab ? this.project : t.project)?.path === file.path);
 			if (existing >= 0) { await this.switchTab(existing); return; }
@@ -1829,23 +1644,15 @@ new Vue({
 			this.styleBusy = true;
 			try {
 				const list = await bridge.styleListFiles(this.styleFolder);
-				const files = [];
-				for (const f of list) {
-					try {
-						const project = await loadModelFile({ name: f.name, path: f.path, content: f.content }, null);
-						if (project && project.animations) files.push({ ...f, content: null, project });
-					} catch (e) { /* arquivo inválido: ignora */ }
-				}
-				const result = analyzeFolder(files);
-				if (!result.animations.length) {
+				const old = await bridge.styleSkillInfo();
+				const { md, animations, files } = await styleInBackground([list, this.styleFolder, old && old.content]);
+				if (!animations) {
 					if (!silent) this.flash('Nenhuma animação encontrada em ' + this.styleFolder + ' (procuro .abmodel e .bbmodel, também nas subpastas).');
 					return;
 				}
-				const old = await bridge.styleSkillInfo();
-				const md = buildSkillMarkdown(result, this.styleFolder, old && old.content);
 				const file = await bridge.styleWriteSkill(md);
-				this.styleInfo = { path: file, mtime: Date.now(), animations: result.animations.length, files: result.files.filter(f => f.animations).length };
-				if (!silent) this.flash('Skill de estilo atualizada: ' + result.animations.length + ' animação(ões) de ' + this.styleInfo.files + ' arquivo(s). O Claude passa a usar ' + file + '.', 'info');
+				this.styleInfo = { path: file, mtime: Date.now(), animations, files };
+				if (!silent) this.flash('Skill de estilo atualizada: ' + animations + ' animação(ões) de ' + this.styleInfo.files + ' arquivo(s). O Claude passa a usar ' + file + '.', 'info');
 			} catch (err) {
 				console.error(err);
 				if (!silent) this.flash('Não foi possível atualizar a skill: ' + (err.message || err));
@@ -2252,20 +2059,20 @@ new Vue({
 		// parentes, os modificadores que mexem nesses bones (e os keyframes dos alvos/parâmetros deles) e a
 		// chave das físicas de parentes. Mudar o Limit Rotation da cabeça não refaz a física da cauda.
 		// Corpo rígido colide com o modelo todo: continua dependendo de tudo.
-		updatePhysics() {
+		// Sem parâmetros: a animação aberta. O bake em segundo plano passa a animação dele e o próprio store.
+		updatePhysics(anim = this.animation, modifiers = this.modifiers) {
 			if (!viewport) return;
 			// Arrastando um gizmo: a física fica congelada e só é recalculada ao soltar
 			if (viewport.physicsFrozen) return;
-			const mods = this.modifiers.filter(m => SIM_TYPES.has(m.type) && m.enabled);
-			const anim = this.animation;
+			const mods = modifiers.filter(m => SIM_TYPES.has(m.type) && m.enabled);
 			if (!mods.length || !anim) { viewport.physicsCache = null; this.physicsStore = null; return; }
 			if (!this.physicsStore || this.physicsStore.project !== this.project) this.physicsStore = { project: this.project, results: new Map() };
 			const store = this.physicsStore.results;
 			const layers = this.playingLayers().map(a => [a.uuid, a.length, a.loop, a.animators]);
 			const common = [anim.uuid, anim.length, anim.snapping, anim.loop, this.rotationMode, !!this.project.invertAnimationAxes, layers];
 			let globalKey = null;
-			const fullKey = () => globalKey || (globalKey = JSON.stringify([common, anim.animators, this.modifiers, this.project.hitboxes || {}]));
-			const affected = new Map(this.modifiers.map(m => { let list = []; try { list = affectedBones(viewport, m); } catch (e) { list = []; } return [m, new Set(list)]; }));
+			const fullKey = () => globalKey || (globalKey = JSON.stringify([common, anim.animators, modifiers, this.project.hitboxes || {}]));
+			const affected = new Map(modifiers.map(m => { let list = []; try { list = affectedBones(viewport, m); } catch (e) { list = []; } return [m, new Set(list)]; }));
 			const keyOf = new Map();
 			const fps = anim.snapping || 24;
 			const opts = { length: anim.length || 1, fps, loop: anim.loop === 'loop' };
@@ -2282,7 +2089,7 @@ new Vue({
 					for (const id of affected.get(mod) || []) {
 						for (const b of inputBones(viewport, id)) watched.add(b);
 					}
-					const deps = this.modifiers.filter(m => m !== mod && [...(affected.get(m) || [])].some(id => watched.has(id)));
+					const deps = modifiers.filter(m => m !== mod && [...(affected.get(m) || [])].some(id => watched.has(id)));
 					const targets = new Set([...watched, mod.uuid]);
 					for (const d of deps) for (const id of [d.uuid, d.target, d.poleTarget]) if (id) targets.add(id);
 					const animators = anim.animators.filter(x => targets.has(x.target));
@@ -3771,12 +3578,20 @@ new Vue({
 		},
 		// Grava na animação atual, em keyframes de rotação, a pose produzida pelos modificadores
 		bakeCurrentAnimation(mods) {
-			const anim = this.animation;
+			const job = this.sampleBake(this.animation, mods, this.modifiers);
+			const fitted = job.groups.map(g => fitRotationCurves(g.tracks, job.tolerance, g.opts));
+			const written = this.writeBake(this.animation, job, fitted, (id) => this.getAnimator(id, true));
+			job.groups.forEach(g => g.tracks.forEach(t => this.ensureTimelineBone(t.bone)));
+			return { written, bones: job.bones };
+		},
+		// 1ª parte: o que os modificadores produzem em cada quadro (usa o viewport e `prepared`, que têm de ser
+		// os desta animação). O resultado é só dados: serve para o worker
+		sampleBake(anim, mods, modifiers) {
 			const fps = anim.snapping || 24;
 			const frames = Math.max(1, Math.round((anim.length || 0) * fps));
 			const inv = this.project.invertAnimationAxes ? -1 : 1;
 			// Também os bones com Ajuste: dos modificadores cozinhados e os que nenhum outro modificador ativo cobre
-			const others = this.modifiers.filter(m => m.enabled && !mods.includes(m));
+			const others = modifiers.filter(m => m.enabled && !mods.includes(m));
 			const withAdjust = anim.animators.filter(a => a.keyframes.some(k => k.channel === 'adjust')).map(a => a.target)
 				.filter(b => viewport.objectsByUuid.has(b) && !others.some(m => adjustableBones(viewport, m).includes(b)));
 			const bones = [...new Set([...mods.flatMap(m => affectedBones(viewport, m)), ...withAdjust])];
@@ -3796,7 +3611,7 @@ new Vue({
 					const list = samples.get(bone);
 					const prev = list.length ? list[list.length - 1].v : this.curveRotationAt(bone, t);
 					list.push({ t, key: f % SUB === 0, v: quatToRotation(withoutFakeParent(obj, mods).quaternion, obj.userData.baseRotation, inv, prev || [0, 0, 0]) });
-					if (moved.has(bone)) moved.get(bone).push({ t, key: f % SUB === 0, v: this.poseValues(obj, 'position', null, mods) });
+					if (moved.has(bone)) moved.get(bone).push({ t, key: f % SUB === 0, v: this.poseValuesRaw(obj, 'position', null, mods) });
 				}
 			}
 			// Grupos com os mesmos tempos de keyframe: os bones de um modificador (a cadeia do IK, da física…),
@@ -3815,35 +3630,22 @@ new Vue({
 			}
 			const groups = new Map();
 			for (const b of bones) { const r = find(b); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(b); }
-			let written = 0;
+			const jobGroups = [], still = [], movedBones = [];
 			// Física pura: segue o balanço. Com IK, corpo rígido (batidas) ou limites no meio há cantos de verdade
 			const springy = (bone) => { const own = mods.filter(m => m.type !== 'fakeparent' && affectedBones(viewport, m).includes(bone)); return own.length > 0 && own.every(m => m.type === 'physics'); };
 			for (const group of groups.values()) {
 				const opts = { loop: anim.loop === 'loop', springy: group.every(springy) };
-				const tracks = group.filter(b => !keepRotation.has(b)).map(bone => ({ bone, channel: 'rotation', points: samples.get(bone), base: viewport.objectsByUuid.get(bone).userData.baseRotation, inv }));
+				const tracks = group.filter(b => !keepRotation.has(b)).map(bone => ({ bone, channel: 'rotation', points: samples.get(bone), base: plainEuler(viewport.objectsByUuid.get(bone).userData.baseRotation), inv }));
 				for (const bone of group) {
 					const points = moved.get(bone);
 					if (!points) continue;
 					const flat = points.every(p => p.v.every((v, c) => Math.abs(v - points[0].v[c]) < 0.01));
 					if (!flat) { tracks.push({ bone, channel: 'position', points, position: true }); continue; }
 					// Parado: um keyframe, ou nenhum se está no repouso
-					const animator = this.getAnimator(bone, true);
-					animator.keyframes = animator.keyframes.filter(k => k.channel !== 'position');
-					const v = points[0].v.map(round);
-					if (v.some(x => Math.abs(x) >= 0.01)) { animator.keyframes.push({ uuid: uuid(), channel: 'position', time: 0, interpolation: 'linear', dataPoints: [{ x: v[0], y: v[1], z: v[2] }] }); written++; }
+					still.push({ bone, v: points[0].v.map(round) });
 				}
 				if (!tracks.length) continue;
-				const fitted = fitRotationCurves(tracks, this.bakeTolerance || 0.5, opts);
-				tracks.forEach(({ bone, channel }, gi) => {
-					const animator = this.getAnimator(bone, true);
-					animator.keyframes = animator.keyframes.filter(k => k.channel !== channel && (channel !== 'rotation' || k.channel !== 'adjust')); // o Ajuste já está na rotação cozinhada
-					for (const p of fitted[gi]) {
-						animator.keyframes.push({ uuid: uuid(), channel, time: round(p.t), interpolation: p.interpolation,
-							dataPoints: [{ x: round(p.v[0]), y: round(p.v[1]), z: round(p.v[2]) }] });
-						written++;
-					}
-					this.ensureTimelineBone(bone);
-				});
+				jobGroups.push({ tracks, opts });
 			}
 			// Corpo rígido solto e IK com coxa virtual: o bone também anda (keyframes de posição, um por
 			// quadro, sem os redundantes)
@@ -3855,48 +3657,119 @@ new Vue({
 				const list = [];
 				for (let f = 0; f <= frames; f++) {
 					applyAnimation(prepared, f / fps, viewport);
-					list.push({ t: f / fps, v: this.poseValues(obj, 'position', null, mods).map(round) });
+					list.push({ t: f / fps, v: this.poseValuesRaw(obj, 'position', null, mods).map(round) });
 				}
 				const keep = list.filter((p, i) => {
 					if (i === 0 || i === list.length - 1) return true;
 					const a = list[i - 1], b = list[i + 1];
 					return p.v.some((v, k) => Math.abs(v - (a.v[k] + b.v[k]) / 2) > 0.02);
 				});
-				const animator = this.getAnimator(mod.chainRoot, true);
-				animator.keyframes = animator.keyframes.filter(k => k.channel !== 'position');
-				for (const p of keep) {
-					animator.keyframes.push({ uuid: uuid(), channel: 'position', time: round(p.t), interpolation: 'linear', dataPoints: [{ x: p.v[0], y: p.v[1], z: p.v[2] }] });
-					written++;
-				}
+				movedBones.push({ bone: boneId, keys: keep });
 			}
-			return { written, bones };
+			return { bones, tolerance: this.bakeTolerance || 0.5, groups: jobGroups, still, moved: movedBones };
 		},
-		// Animações com TODOS os modificadores ativos cozinhados, sem alterar o projeto aberto
-		// (o bake é feito e depois desfeito; o projeto continua com os modificadores editáveis)
-		bakedAnimationsForExport() {
-			const hasMods = this.project.animations.some(a => (a.modifiers || []).some(m => m.enabled));
-			const hasAdjust = this.project.animations.some(a => a.animators.some(x => x.keyframes.some(k => k.channel === 'adjust')));
-			if ((!hasMods && !hasAdjust) || !this.project.animations.length) return { animations: this.project.animations, baked: 0 };
-			const state = this.snapshot();
-			const time = this.time;
-			let baked = 0;
+		// 2ª parte: troca os keyframes dos bones cozinhados pelos ajustados. Devolve quantos foram gravados
+		writeBake(anim, job, fitted, animatorOf) {
+			let written = 0;
+			const put = (bone, channel, drop, keys) => {
+				const animator = animatorOf(bone);
+				animator.keyframes = [...animator.keyframes.filter(k => !drop.includes(k.channel)), ...keys.map(p => ({ uuid: uuid(), channel, time: round(p.t), interpolation: p.interpolation || 'linear',
+					dataPoints: [{ x: round(p.v[0]), y: round(p.v[1]), z: round(p.v[2]) }] }))];
+				written += keys.length;
+			};
+			for (const { bone, v } of job.still) put(bone, 'position', ['position'], v.some(x => Math.abs(x) >= 0.01) ? [{ t: 0, v }] : []);
+			job.groups.forEach((g, i) => g.tracks.forEach(({ bone, channel }, k) =>
+				put(bone, channel, channel === 'rotation' ? ['rotation', 'adjust'] : [channel], fitted[i][k]))); // o Ajuste já está na rotação cozinhada
+			for (const { bone, keys } of job.moved) put(bone, 'position', ['position'], keys);
+			return written;
+		},
+		// Cópia do que vai para o arquivo, tirada na hora do comando: o que for editado enquanto o salvamento
+		// roda em segundo plano fica para o próximo
+		frozenProject() {
+			const p = this.project, copy = (v) => JSON.parse(JSON.stringify(v));
+			return { ...p, animations: copy(p.animations), hitboxes: copy(p.hitboxes || {}), controls: copy(p.controls || {}),
+				selectionSets: copy(p.selectionSets || []), poses: copy(p.poses || []), pinnedBones: copy(p.pinnedBones || []) };
+		},
+		// Põe outra animação no viewport, roda fn e devolve tudo como estava, sem mexer no projeto aberto
+		withAnimation(anim, fn) {
+			const project = this.project, modifiers = anim.modifiers || [];
+			const keep = { modifiers: project.modifiers, prepared, store: this.physicsStore, cache: viewport.physicsCache, frozen: viewport.physicsFrozen, suspended: viewport.physicsSuspended };
+			project.modifiers = modifiers;
+			viewport.physicsFrozen = null;
+			viewport.physicsSuspended = null;
+			this.physicsStore = null;
 			this.layersOff = true;
 			try {
-				for (let i = 0; i < this.project.animations.length; i++) {
-					this.activeAnimation = i;
-					this.refreshPose();
-					baked += this.bakeCurrentAnimation(this.modifiers.filter(m => m.enabled)).written;
-				}
-				return { animations: JSON.parse(JSON.stringify(this.project.animations)), baked };
+				viewport.syncLocators();
+				prepared = prepareAnimation(anim, project.invertAnimationAxes);
+				prepared.rotationMode = this.rotationMode;
+				this.updatePhysics(anim, modifiers);
+				return fn(modifiers);
 			} finally {
 				this.layersOff = false;
-				this.restore(state);
-				this.time = time;
-				this.refreshPose();
+				project.modifiers = keep.modifiers;
+				prepared = keep.prepared;
+				this.physicsStore = keep.store;
+				viewport.physicsCache = keep.cache;
+				viewport.physicsFrozen = keep.frozen;
+				viewport.physicsSuspended = keep.suspended;
+				viewport.syncLocators();
+				applyAnimation(prepared, this.time, viewport);
+				viewport.attachGizmo(this.selectedBone);
 			}
 		},
-		// ---------------- Salvar ----------------
-		// .abmodel: projeto completo (modificadores editáveis). .bbmodel: modificadores cozinhados.
+		// Animações com TODOS os modificadores ativos cozinhados, sem alterar o projeto aberto. Só a amostragem
+		// usa a interface, uma animação por vez e nunca no meio de um arraste; o ajuste das curvas (a parte
+		// pesada) roda em workers. Animação que não mudou desde o último salvamento reaproveita o resultado.
+		async bakedAnimationsForExport(frozen = this.frozenProject()) {
+			const project = this.project;
+			if (!bakeStore.has(project)) bakeStore.set(project, new Map());
+			const store = bakeStore.get(project);
+			const hidden = () => [...viewport.objectsByUuid].filter(([, o]) => !o.visible).map(([id]) => id);
+			let baked = 0;
+			const list = [];
+			for (const anim of frozen.animations) {
+				const mods = (anim.modifiers || []).filter(m => m.enabled);
+				if (!mods.length && !anim.animators.some(x => x.keyframes.some(k => k.channel === 'adjust'))) { list.push(anim); continue; }
+				const key = JSON.stringify([anim, frozen.hitboxes, this.rotationMode, this.bakeTolerance, !!project.invertAnimationAxes, mods.some(m => m.type === 'rigidbody') && hidden()]);
+				const old = store.get(anim.uuid);
+				if (old && old.key === key) { list.push(old.result); continue; }
+				// Deixa a interface respirar e espera terminar um arraste
+				await breathe();
+				while (viewport.grabbing || this.mouseHeld) await new Promise(done => setTimeout(done, 60));
+				const job = this.withAnimation(anim, (modifiers) => this.sampleBake(anim, mods, modifiers));
+				const result = Promise.all(job.groups.map(g => fitInBackground(g.tracks, job.tolerance, g.opts))).then((fitted) => {
+					const animation = { ...anim, animators: anim.animators.map(x => ({ ...x })) };
+					const written = this.writeBake(animation, job, fitted, (id) => {
+						let animator = animation.animators.find(x => x.target === id);
+						if (!animator) animation.animators.push(animator = { target: id, name: this.boneNames[id], keyframes: [] });
+						return animator;
+					});
+					return { animation, written };
+				});
+				result.catch(() => store.delete(anim.uuid)); // erro: tenta de novo no próximo
+				store.set(anim.uuid, { key, result });
+				list.push(result);
+			}
+			for (const id of [...store.keys()]) if (!frozen.animations.some(x => x.uuid === id)) store.delete(id);
+			const animations = (await Promise.all(list)).map(x => {
+				if (!x.animation) return x;
+				baked += x.written;
+				return x.animation;
+			});
+			return { animations, baked };
+		},
+		// Trocar ou abrir abas troca o modelo do viewport: espera o salvamento que ainda precisa dele
+		async whenSaved() {
+			while (this.saving) await this.saving.catch(() => {});
+		},
+		// Um salvamento por vez, na ordem em que foram pedidos
+		exclusiveSave(run) {
+			const job = this.saving = (this.saving || Promise.resolve()).catch(() => {}).then(run);
+			const clear = () => { if (this.saving === job) this.saving = null; };
+			job.then(clear, clear);
+			return job;
+		},
 		async saveProject(mode) {
 			if (!this.project) return false;
 			if (!this.project.source) { if (mode === 'autosave') return false; this.flash('Salvar funciona para projetos abertos de .bbmodel ou .abmodel (modelos Java .json ainda não).'); return false; }
@@ -3914,9 +3787,16 @@ new Vue({
 			if (target && mode !== 'export_bbmodel' && !/\.abmodel$/i.test(target)) target = target.replace(/(\.(bbmodel|json))?$/i, '') + '.abmodel';
 			if (!target) return false;
 			const kind = /\.bbmodel$/i.test(target) ? 'bbmodel' : 'abmodel';
+			return this.exclusiveSave(() => this.writeProject(mode, target, kind));
+		},
+		async writeProject(mode, target, kind) {
+			const project = this.project;
+			if (!project) return false;
+			const slow = mode === 'autosave' ? 0 : setTimeout(() => this.flash('Salvando…', 'info'), 250);
 			try {
-				const { animations, baked } = this.bakedAnimationsForExport();
-				const content = serializeProject(this.project, animations, kind);
+				const frozen = this.frozenProject();
+				const { animations, baked } = await this.bakedAnimationsForExport(frozen);
+				const content = serializeProject(frozen, animations, kind);
 				const saved = await bridge.saveFile(target, content);
 				// Exportar .bbmodel não troca o arquivo do projeto; salvar/salvar como sim
 				if (mode !== 'export_bbmodel') {
@@ -3924,20 +3804,22 @@ new Vue({
 					this.project.name = saved.name.replace(/\.(abmodel|bbmodel)$/i, '');
 					const tab = this.tabs[this.activeTab];
 					if (tab) tab.name = this.project.name;
-					this.markSaved(this.project);
+					savedContent.set(project, projectContent(frozen));
 				}
+				clearTimeout(slow);
 				if (mode !== 'autosave') this.styleAfterSave(saved.path);
 				if (mode === 'autosave') {
 					const d = new Date();
 					this.lastAutosave = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 					return true;
 				}
-				const allMods = this.project.animations.flatMap(a => a.modifiers || []);
+				const allMods = frozen.animations.flatMap(a => a.modifiers || []);
 				const enabled = allMods.filter(m => m.enabled).length;
 				if (kind === 'abmodel') this.flash('Projeto salvo em ' + saved.name + ' (com ' + allMods.length + ' modificador(es) editáveis, nas animações).', 'info');
 				else this.flash('Salvo em ' + saved.name + (enabled ? ': ' + enabled + ' modificador(es) cozinhados (' + baked + ' keyframes). Os modificadores não ficam no .bbmodel; para continuar editando, salve também como .abmodel.' : '.'), 'info');
 				return true;
 			} catch (err) {
+				clearTimeout(slow);
 				console.error(err);
 				this.flash((mode === 'autosave' ? 'Erro no salvamento automático: ' : 'Erro ao salvar: ') + (err.message || err));
 				return false;
@@ -3973,8 +3855,8 @@ new Vue({
 			const base = current ? current.replace(/(\.geo)?\.(abmodel|bbmodel|json)$/i, '') : this.project.name;
 			const target = await bridge.saveDialog(base + '.animation.json', 'animation');
 			if (!target) return;
-			try {
-				const exported = this.bakedAnimationsForExport();
+			await this.exclusiveSave(async () => { try {
+				const exported = await this.bakedAnimationsForExport();
 				const animations = JSON.parse(JSON.stringify(exported.animations)), baked = exported.baked; // cópia: o Bézier vira linear só no arquivo
 				const bez = bakeBezierForBedrock(animations);
 				const { content, warnings } = toBedrockAnimationFile(this.project, animations);
@@ -3984,13 +3866,14 @@ new Vue({
 			} catch (err) {
 				console.error(err);
 				this.flash('Erro ao exportar: ' + (err.message || err));
-			}
+			} });
 		},
 		// .png arrastado: vira a textura do modelo (a que está faltando, ou a primeira)
 		async applyDroppedTexture(file) {
 			if (!this.project) { this.error = 'Abra um modelo antes de arrastar a textura.'; return; }
 			const img = await bridge.readDroppedImage(file);
-			if (!img) return;
+			await this.whenSaved();
+			if (!img || !this.project) return;
 			const tex = this.project.textures.find(t => t.missing) || this.project.textures[0];
 			if (!tex) { this.flash('Este modelo não usa texturas.'); return; }
 			tex.dataUrl = img.dataUrl;
