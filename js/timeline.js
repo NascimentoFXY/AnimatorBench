@@ -1,4 +1,6 @@
 // Componente de timeline: régua de tempo, trilhas por bone/canal e keyframes
+import { isMolangText } from './molang.js';
+
 export const CHANNELS = ['rotation', 'position', 'scale'];
 export const CHANNEL_LABELS = { rotation: 'Rotação', position: 'Posição', scale: 'Escala', adjust: 'Ajuste',
 	'param:influence': 'Influência', 'param:poleAngle': 'Ângulo do pole', 'param:stiffness': 'Rigidez', 'param:gravity': 'Gravidade', 'param:damping': 'Amortecimento', 'param:angle': 'Ângulo',
@@ -82,6 +84,8 @@ export default {
 		chClass(ch) {
 			return channelClass(ch);
 		},
+		// Algum eixo com expressão: o keyframe ganha um M
+		hasMolang(kf) { return kf.dataPoints.some(p => isMolangText(p.x) || isMolangText(p.y) || isMolangText(p.z)); },
 		keyframesOf(row, channel) {
 			return row.animator ? row.animator.keyframes.filter(kf => kf.channel === channel) : [];
 		},
@@ -307,8 +311,8 @@ export default {
 				<div v-for="ch in rowChannels(row)" class="tl-row tl-channel" :class="row.modifier ? 'mod-' + row.modType : ''" :key="row.target + ch">
 					<div class="tl-name sub" :class="chClass(ch)" @click="$emit('select-bone', row.target, $event)" :title="ch === 'adjust' ? 'Rotação somada por cima do modificador (física/IK). Gire o bone com o gizmo para criar.' : ''">{{ labels[ch] }}</div>
 					<div class="tl-track" @mousedown="startBox">
-						<div v-for="kf in keyframesOf(row, ch)" :key="kf.uuid" :data-uuid="kf.uuid" class="kf" :class="[chClass(ch), kf.interpolation, { selected: selectedSet.has(kf.uuid) }]"
-							:style="{ left: pad + kf.time * pps + 'px' }" :title="kf.time.toFixed(3) + 's'"
+						<div v-for="kf in keyframesOf(row, ch)" :key="kf.uuid" :data-uuid="kf.uuid" class="kf" :class="[chClass(ch), kf.interpolation, { selected: selectedSet.has(kf.uuid), molang: hasMolang(kf) }]"
+							:style="{ left: pad + kf.time * pps + 'px' }" :title="kf.time.toFixed(3) + 's' + (hasMolang(kf) ? ' · tem Molang' : '')"
 							@mousedown.stop="startKeyframeDrag($event, row, kf)"></div>
 					</div>
 				</div>

@@ -598,6 +598,10 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 .kf.param { background: #1b1e24; box-shadow: inset 0 0 0 2px var(--ch-param); }
 .kf.param::after { content: ''; position: absolute; inset: 3px; background: var(--ch-param); opacity: .55; border-radius: inherit; }
 .kf.param.selected { box-shadow: inset 0 0 0 2px var(--ch-param), 0 0 0 2px #fff; }
+/* Keyframe com Molang: um pouco maior, com um M no centro (sem girar junto com o losango) */
+.kf.molang { width: 14px; height: 14px; margin: -7px 0 0 -7px; }
+.kf.molang::before { content: 'M'; position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; transform: rotate(-45deg); font: 800 9px/1 Arial, sans-serif; color: #0d0f12; pointer-events: none; }
+.kf.param.molang::before { color: #fff; }
 .tl-row[class*="mod-"] .tl-name.param::before { background: transparent; box-shadow: inset 0 0 0 2px var(--ch-param); }
 
 /* Constraints / Modificadores: botão largo de adicionar (como o "Add Modifier" do Blender) e cards recolhíveis */
