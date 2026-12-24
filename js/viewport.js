@@ -18,6 +18,7 @@ const FACE_CORNERS = {
 	up: [[0, 1, 0], [1, 1, 0], [0, 1, 1], [1, 1, 1]],
 	down: [[0, 0, 1], [1, 0, 1], [0, 0, 0], [1, 0, 0]],
 };
+const OPPOSITE_FACE = { north: 'south', south: 'north', east: 'west', west: 'east', up: 'down', down: 'up' };
 const FACE_NORMALS = {
 	north: [0, 0, -1], south: [0, 0, 1], east: [1, 0, 0], west: [-1, 0, 0], up: [0, 1, 0], down: [0, -1, 0],
 };
@@ -812,7 +813,11 @@ export class Viewport {
 	}
 
 	async createMaterials(project) {
-		this.missingMaterial = new THREE.MeshLambertMaterial({ color: 0x9e9ea8 });
+		// Lados desenhados, como no Blockbench: os dois, menos em Java Block/Item (só a frente), e cada textura
+		// pode escolher o seu
+		const sideOf = (sides) => (sides === 'front' || (sides !== 'double' && project.modelFormat === 'java_block') ? THREE.FrontSide : THREE.DoubleSide);
+		this.frontMaterials = new Map();
+		this.missingMaterial = new THREE.MeshLambertMaterial({ color: 0x9e9ea8, side: sideOf() });
 		this.materials.push(this.missingMaterial);
 		this.textureMaterials = [];
 		this.flipbooks = [];
@@ -835,9 +840,9 @@ export class Viewport {
 				tex.pixelWidth = img.width;
 				tex.pixelHeight = img.height;
 				this.textures.push(texture);
-				material = new THREE.MeshLambertMaterial({ map: texture, transparent: true, alphaTest: 0.05, side: THREE.FrontSide });
+				material = new THREE.MeshLambertMaterial({ map: texture, transparent: true, alphaTest: 0.05, side: sideOf(tex.renderSides) });
 			} else {
-				material = new THREE.MeshLambertMaterial({ color: 0xc040c0 });
+				material = new THREE.MeshLambertMaterial({ color: 0xc040c0, side: sideOf(tex.renderSides) });
 			}
 			this.materials.push(material);
 			this.textureMaterials.push(material);
@@ -866,6 +871,19 @@ export class Viewport {
 		return textureIndex !== null && textureIndex !== undefined && this.textureMaterials[textureIndex]
 			? this.textureMaterials[textureIndex]
 			: this.missingMaterial;
+	}
+
+	// Versão do material que só desenha a frente
+	frontOnly(material) {
+		if (material.side === THREE.FrontSide) return material;
+		let front = this.frontMaterials.get(material);
+		if (!front) {
+			front = material.clone();
+			front.side = THREE.FrontSide;
+			this.materials.push(front);
+			this.frontMaterials.set(material, front);
+		}
+		return front;
 	}
 
 	uvSizeFor(textureIndex) {
@@ -933,7 +951,10 @@ export class Viewport {
 				normals.push(...FACE_NORMALS[dir]);
 				uvs.push(uvByCorner[i][0] / uw, 1 - uvByCorner[i][1] / uh);
 			}
-			const material = this.materialFor(face.texture);
+			// Plano com as duas faces: ficam no mesmo lugar, então cada uma aparece só do seu lado
+			const axis = FACE_NORMALS[dir].findIndex(n => n !== 0);
+			const paired = max[axis] - min[axis] < 1e-3 && cube.faces[OPPOSITE_FACE[dir]];
+			const material = paired ? this.frontOnly(this.materialFor(face.texture)) : this.materialFor(face.texture);
 			let matIndex = materials.indexOf(material);
 			if (matIndex < 0) { matIndex = materials.length; materials.push(material); }
 			geometry.addGroup(indices.length, 6, matIndex);

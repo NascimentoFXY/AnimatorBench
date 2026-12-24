@@ -17,6 +17,7 @@ export default {
 	data: () => ({
 		pps: 160, // pixels por segundo
 		viewWidth: 800,
+		zoomSpan: 0, // tempo na borda direita depois do último zoom: garante espaço para rolar até o ponto do mouse
 		channels: CHANNELS,
 		labels: CHANNEL_LABELS,
 		nameWidth: NAME_WIDTH,
@@ -34,7 +35,7 @@ export default {
 		},
 		duration() {
 			const content = Math.max(this.animation ? this.animation.length || 0 : 0, this.lastKeyframeTime) + 1;
-			return Math.max(content, (this.viewWidth - NAME_WIDTH - 20) / this.pps);
+			return Math.max(content, this.zoomSpan, (this.viewWidth - NAME_WIDTH - 20) / this.pps);
 		},
 		trackWidth() {
 			return this.duration * this.pps + PAD;
@@ -245,7 +246,16 @@ export default {
 			if (!e.ctrlKey) return;
 			e.preventDefault();
 			const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
-			this.pps = Math.min(2000, Math.max(20, this.pps * factor));
+			const pps = Math.min(2000, Math.max(20, this.pps * factor));
+			if (pps === this.pps) return;
+			// O tempo sob o mouse continua sob o mouse (sobre os nomes, vale a borda esquerda da trilha)
+			const scroller = this.$refs.scroller;
+			const mouse = Math.max(NAME_WIDTH, e.clientX - scroller.getBoundingClientRect().left) - NAME_WIDTH - PAD;
+			const time = (scroller.scrollLeft + mouse) / this.pps;
+			const left = Math.max(0, time * pps - mouse);
+			this.pps = pps;
+			this.zoomSpan = left > 0 ? (left + scroller.clientWidth - NAME_WIDTH) / pps : 0;
+			this.$nextTick(() => { scroller.scrollLeft = left; });
 		},
 	},
 	template: `

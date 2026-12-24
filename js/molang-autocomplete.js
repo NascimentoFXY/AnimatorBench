@@ -2,6 +2,8 @@
 // (q. / query.), variáveis (v. / variable.) e palavras-chave que combinam com a palavra sob o cursor.
 // ↑/↓ escolhem, Enter/Tab completam, Esc fecha. Funções entram já com os parênteses.
 
+import { highlightMolang } from './molang-field.js';
+
 const MATH_DOCS = [
 	['sin', 'graus', 'seno (ângulo em graus)'],
 	['cos', 'graus', 'cosseno (ângulo em graus)'],
@@ -106,6 +108,19 @@ function projectVariables(getTexts) {
 	return [...set].sort();
 }
 
+// Sugestão com as cores do campo; os nomes dos argumentos (depois do parêntese) ficam apagados
+function paintLabel(code, label) {
+	const cut = label.indexOf('(');
+	const name = cut < 0 ? label : label.slice(0, cut);
+	for (const t of highlightMolang(name)) {
+		const span = document.createElement('span');
+		span.className = t.cls;
+		span.textContent = t.text;
+		code.appendChild(span);
+	}
+	if (cut >= 0) code.append(label.slice(cut));
+}
+
 let popup = null;
 let state = null; // { el, items, index, start, end }
 
@@ -136,7 +151,7 @@ function render() {
 		row.className = 'molang-ac-item' + (i === state.index ? ' active' : '');
 		row.dataset.i = i;
 		const code = document.createElement('code');
-		code.textContent = it.label;
+		paintLabel(code, it.label);
 		const doc = document.createElement('small');
 		doc.textContent = it.doc || '';
 		row.append(code, doc);

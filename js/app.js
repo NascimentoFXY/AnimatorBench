@@ -10,8 +10,9 @@ import TimelinePanel, { CHANNELS, CHANNEL_LABELS, channelClass } from './timelin
 import { MODIFIER_TYPES, createFakeParent, canFakeParent, inputBones, withoutFakeParent, POLE_DIRECTIONS, createIK, limbTip, ikEffectorLocal, virtualThighLength, createPhysics, createLookAt, LOOK_AXES, createLimitRotation, createNoise, globalAngles, SIM_TYPES, evaluationOrder, simulatePhysics, affectedBones, adjustableBones, boneAngles, ANIMATABLE_PARAMS } from './modifiers.js';
 import { createRigidBody, simulateRigidBody, boneHitbox } from './rigidbody.js';
 import { CONTROL_SHAPES, CONTROL_COLORS, defaultControl, shapeIconPath, sideColor } from './controls.js';
-import { compileMolang, evalMolang, isMolangText, MOLANG_PRESETS } from './molang.js';
+import { addToValue, compileMolang, evalMolang, isMolangText, pointWithValues, MOLANG_PRESETS } from './molang.js';
 import { installMolangAutocomplete } from './molang-autocomplete.js';
+import { MolangField } from './molang-field.js';
 import { analyzeFolder, buildSkillMarkdown } from './stylegen.js';
 import { toolData, toolComputed, toolMethods, setToolContext } from './tools.js';
 import { ACTIONS, loadKeybinds, saveKeybinds, defaultKeybinds, eventToCombo, formatCombo } from './keybinds.js';
@@ -50,6 +51,7 @@ Vue.config.productionTip = false;
 Vue.config.devtools = false;
 Vue.component('timeline-panel', TimelinePanel);
 Vue.component('graph-panel', GraphPanel);
+Vue.component('molang-field', MolangField);
 
 Vue.component('outliner-node', {
 	name: 'outliner-node',
@@ -2694,8 +2696,14 @@ new Vue({
 				const other = this.mirrorPartner(bone);
 				if (!other || edited.has(other)) continue;
 				const dp = kf.dataPoints[0] || {};
-				const values = [dp.x, dp.y, dp.z].map(Number);
-				if (values.some(v => !Number.isFinite(v))) continue; // expressões Molang não são espelhadas
+				let values = [dp.x, dp.y, dp.z].map(Number);
+				if (values.some(v => !Number.isFinite(v))) {
+					// Molang: só espelha se o outro lado também tem Molang ali (o ajuste entra somado ao dele)
+					const animator = this.getAnimator(other), at = this.mirrorTime(kf.time);
+					const pair = animator && animator.keyframes.find(k => k.channel === kf.channel && Math.abs(k.time - at) < 1e-4);
+					if (!pair || !['x', 'y', 'z'].some(a => isMolangText((pair.dataPoints[0] || {})[a]))) continue;
+					values = [dp.x, dp.y, dp.z].map(v => (isMolangText(v) ? evalMolang(v, this.molangCtx(kf.time)) : Number(v)));
+				}
 				const m = this.setKeyframe(other, kf.channel, this.mirrorTime(kf.time), this.mirrorValuesFor(bone, other, kf.channel, values));
 				m.interpolation = kf.interpolation;
 				created.push(m);
@@ -2867,7 +2875,12 @@ new Vue({
 			}
 			return animator;
 		},
-		setKeyframe(boneUuid, channel, time, values) {
+		// Contexto para avaliar Molang num tempo da animação ativa
+		molangCtx(time) {
+			return { time, length: this.animation ? this.animation.length : 0, fps: this.animation ? this.animation.snapping : 24 };
+		},
+		// Eixo em Molang: a expressão fica e a diferença entra somada (número + molang). replace: apaga a expressão
+		setKeyframe(boneUuid, channel, time, values, replace) {
 			const animator = this.getAnimator(boneUuid, true);
 			// Primeiro keyframe do canal depois do início: cria também um no quadro 0 com a pose de repouso
 			if (time > 1e-4 && !animator.keyframes.some(k => k.channel === channel)) {
@@ -2878,7 +2891,7 @@ new Vue({
 			let kf = animator.keyframes.find(k => k.channel === channel && Math.abs(k.time - time) < 1e-4);
 			const point = { x: round(values[0]), y: round(values[1]), z: round(values[2]) };
 			if (kf) {
-				kf.dataPoints = [point];
+				kf.dataPoints = [replace ? point : pointWithValues(kf.dataPoints[0], values, this.molangCtx(kf.time))];
 			} else {
 				// Interpolação: a do keyframe anterior do mesmo canal; sem anterior, a padrão (linear)
 				let prev = null;
@@ -3191,7 +3204,7 @@ new Vue({
 				this.ensureAnimation();
 				this.time = this.snapTime(this.time);
 				const edits = [];
-				for (const bone of bones) for (const ch of ['rotation', 'position', 'scale']) edits.push({ bone, kf: this.setKeyframe(bone, ch, this.time, ch === 'scale' ? [1, 1, 1] : [0, 0, 0]) });
+				for (const bone of bones) for (const ch of ['rotation', 'position', 'scale']) edits.push({ bone, kf: this.setKeyframe(bone, ch, this.time, ch === 'scale' ? [1, 1, 1] : [0, 0, 0], true) });
 				this.applyMirror(edits);
 				this.selectedKeyframes = edits.map(e => e.kf.uuid);
 				this.refreshPose();
@@ -3217,7 +3230,7 @@ new Vue({
 			this.ensureAnimation();
 			this.time = this.snapTime(this.time);
 			const rest = channel === 'scale' ? [1, 1, 1] : [0, 0, 0];
-			const edits = bones.map(bone => ({ bone, kf: this.setKeyframe(bone, channel, this.time, rest) }));
+			const edits = bones.map(bone => ({ bone, kf: this.setKeyframe(bone, channel, this.time, rest, true) }));
 			this.applyMirror(edits);
 			this.selectedKeyframes = edits.map(e => e.kf.uuid);
 			this.refreshPose();
@@ -4014,8 +4027,8 @@ new Vue({
 			// Keyframes selecionados (com valores de início) para a edição somada em vários tempos
 			this.gizmoKeyframes = this.selectedKeyframeObjects.map(({ kf, animator }) => {
 				const dp = kf.dataPoints[0] || {};
-				return { kf, bone: animator.target, values: [dp.x, dp.y, dp.z].map(Number) };
-			}).filter(e => e.values.every(Number.isFinite));
+				return { kf, bone: animator.target, values: [dp.x, dp.y, dp.z] };
+			}).filter(e => e.values.every(v => isMolangText(v) || Number.isFinite(Number(v))));
 			this.multiNotified = false;
 			this.gizmoStartValues = new Map(this.selectedBones.map(bone => {
 				const obj = viewport.objectsByUuid.get(bone);
@@ -4138,6 +4151,7 @@ new Vue({
 			const W = obj.getWorldQuaternion(new THREE.Quaternion());
 			const kf = edits[0].kf;
 			const time = this.time;
+			const original = kf.dataPoints[0]; // com o Molang, se tiver
 			// Rotação do bone no mundo depois do IK, para um valor de keyframe (só pose, sem refazer a física)
 			const evalWorld = (vals) => {
 				kf.dataPoints = [{ x: vals[0], y: vals[1], z: vals[2] }];
@@ -4195,7 +4209,7 @@ new Vue({
 					best = { n: Math.hypot(...e), values: values.slice() };
 				}
 			}
-			kf.dataPoints = [{ x: best.values[0], y: best.values[1], z: best.values[2] }];
+			kf.dataPoints = [pointWithValues(original, best.values, this.molangCtx(kf.time))];
 			this.applyMirror(edits);
 			this.refreshPose();
 			return best.values;
@@ -4226,7 +4240,7 @@ new Vue({
 			const startOwn = this.gizmoStartValues && this.gizmoStartValues.get(boneUuid);
 			if (startOwn && new Set(multi.map(e => Math.round(e.kf.time * 1000))).size > 1) {
 				const delta = values.map((v, i) => v - startOwn[channel][i]);
-				for (const e of multi) e.kf.dataPoints = [{ x: round(e.values[0] + delta[0]), y: round(e.values[1] + delta[1]), z: round(e.values[2] + delta[2]) }];
+				for (const e of multi) e.kf.dataPoints = [{ x: addToValue(e.values[0], delta[0]), y: addToValue(e.values[1], delta[1]), z: addToValue(e.values[2], delta[2]) }];
 				if (!this.multiNotified) {
 					this.multiNotified = true;
 					this.flash('Somando ' + (channel === 'rotation' ? 'a rotação' : 'o movimento') + ' em ' + multi.length + ' keyframes selecionados.', 'info');
@@ -4270,7 +4284,10 @@ new Vue({
 			// Vários keyframes de escala selecionados, em tempos diferentes: o fator vale para todos
 			const multi = (this.gizmoKeyframes || []).filter(e => e.kf.channel === 'scale');
 			if (new Set(multi.map(e => Math.round(e.kf.time * 1000))).size > 1) {
-				for (const e of multi) { const v = scaled(e.values); e.kf.dataPoints = [{ x: v[0], y: v[1], z: v[2] }]; }
+				for (const e of multi) {
+					const ctx = this.molangCtx(e.kf.time), [x, y, z] = e.values;
+					e.kf.dataPoints = [pointWithValues({ x, y, z }, scaled(e.values.map(v => (isMolangText(v) ? evalMolang(v, ctx) : Number(v)))), ctx)];
+				}
 				if (!this.multiNotified) { this.multiNotified = true; this.flash('Redimensionando ' + multi.length + ' keyframes selecionados.', 'info'); }
 				this.refreshPose();
 				return;
@@ -4437,16 +4454,12 @@ new Vue({
 			const c = compileMolang(text);
 			return c.error ? 'Erro: ' + c.error : '';
 		},
-		molangClass(value) {
-			if (!isMolangText(value)) return '';
-			return compileMolang(value).error ? 'molang error' : 'molang';
-		},
 		molangTitle(value) {
 			if (!isMolangText(value)) return '';
 			const c = compileMolang(value);
 			if (c.error) return 'Molang com erro: ' + c.error;
 			void this.poseTick;
-			return 'Molang = ' + round(evalMolang(value, { time: this.time, length: this.animation ? this.animation.length : 0, fps: this.animation ? this.animation.snapping : 24 })) + ' agora (' + this.time.toFixed(2) + 's)';
+			return 'Molang = ' + round(evalMolang(value, this.molangCtx(this.time))) + ' agora (' + this.time.toFixed(2) + 's)';
 		},
 		// Escreve a expressão no eixo de todos os keyframes selecionados
 		applyMolang(axis) {

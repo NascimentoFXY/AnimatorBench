@@ -354,11 +354,11 @@
 					<div class="form">
 						<div class="kf-title"><span class="kf-dot" :class="chClass(keyframeInfo.kf.channel)"></span>{{ keyframeInfo.boneName }} · {{ channelLabels[keyframeInfo.kf.channel] }}</div>
 						<label>Tempo (s)<input type="number" min="0" step="0.0417" :value="+keyframeInfo.kf.time.toFixed(4)" @change="editKeyframeTime($event.target.value)"></label>
-						<label v-if="keyframeInfo.kf.channel.startsWith('param:')">Valor<input type="text" v-molang :class="molangClass(dataPointValue('x'))" :title="molangTitle(dataPointValue('x'))" :value="dataPointValue('x')" @change="editKeyframeValue('x', $event.target.value)"></label>
+						<label v-if="keyframeInfo.kf.channel.startsWith('param:')">Valor<molang-field :title="molangTitle(dataPointValue('x'))" :value="dataPointValue('x')" @commit="editKeyframeValue('x', $event)"></molang-field></label>
 						<div class="xyz" v-else>
-							<label class="x">X<input type="text" v-molang :class="molangClass(dataPointValue('x'))" :title="molangTitle(dataPointValue('x'))" :value="dataPointValue('x')" @change="editKeyframeValue('x', $event.target.value)"></label>
-							<label class="y">Y<input type="text" v-molang :class="molangClass(dataPointValue('y'))" :title="molangTitle(dataPointValue('y'))" :value="dataPointValue('y')" @change="editKeyframeValue('y', $event.target.value)"></label>
-							<label class="z">Z<input type="text" v-molang :class="molangClass(dataPointValue('z'))" :title="molangTitle(dataPointValue('z'))" :value="dataPointValue('z')" @change="editKeyframeValue('z', $event.target.value)"></label>
+							<label class="x">X<molang-field :title="molangTitle(dataPointValue('x'))" :value="dataPointValue('x')" @commit="editKeyframeValue('x', $event)"></molang-field></label>
+							<label class="y">Y<molang-field :title="molangTitle(dataPointValue('y'))" :value="dataPointValue('y')" @commit="editKeyframeValue('y', $event)"></molang-field></label>
+							<label class="z">Z<molang-field :title="molangTitle(dataPointValue('z'))" :value="dataPointValue('z')" @commit="editKeyframeValue('z', $event)"></molang-field></label>
 						</div>
 						<div class="molang-tools" title="Molang: expressão avaliada a cada quadro (q.anim_time = tempo da animação em segundos; math.sin/cos usam graus). Vai para o .bbmodel como está, e o Minecraft avalia igual.">
 							<div class="molang-row"><span>Molang</span>
@@ -367,7 +367,7 @@
 									<option v-for="p in molangPresets" :key="p.expr" :value="p.expr">{{ p.label }}</option>
 								</select>
 							</div>
-							<input type="text" v-molang class="molang-input" :class="{ error: molangExpr && molangErrorOf(molangExpr) }" v-model="molangExpr" placeholder="ex.: math.sin(q.anim_time * 360) * 10" spellcheck="false">
+							<molang-field live v-model="molangExpr" placeholder="ex.: math.sin(q.anim_time * 360) * 10"></molang-field>
 							<small class="molang-msg" v-if="molangExpr && molangErrorOf(molangExpr)">{{ molangErrorOf(molangExpr) }}</small>
 							<div class="molang-row"><span>Aplicar em</span>
 								<button class="tool small" v-for="ax in molangAxes" :key="ax" :class="'ax-' + ax" :disabled="!molangExpr || !!molangErrorOf(molangExpr)" @click="applyMolang(ax)">{{ ax === 'x' && molangAxes.length === 1 ? 'Valor' : ax.toUpperCase() }}</button>
@@ -396,7 +396,7 @@
 									<option v-for="p in molangPresets" :key="p.expr" :value="p.expr">{{ p.label }}</option>
 								</select>
 							</div>
-							<input type="text" v-molang class="molang-input" :class="{ error: molangExpr && molangErrorOf(molangExpr) }" v-model="molangExpr" placeholder="ex.: math.sin(q.anim_time * 360) * 10" spellcheck="false">
+							<molang-field live v-model="molangExpr" placeholder="ex.: math.sin(q.anim_time * 360) * 10"></molang-field>
 							<small class="molang-msg" v-if="molangExpr && molangErrorOf(molangExpr)">{{ molangErrorOf(molangExpr) }}</small>
 							<div class="molang-row"><span>Aplicar em</span>
 								<button class="tool small" v-for="ax in molangAxes" :key="ax" :class="'ax-' + ax" :disabled="!molangExpr || !!molangErrorOf(molangExpr)" @click="applyMolang(ax)">{{ ax === 'x' && molangAxes.length === 1 ? 'Valor' : ax.toUpperCase() }}</button>

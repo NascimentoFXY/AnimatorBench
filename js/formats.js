@@ -139,6 +139,7 @@ function parseBBModel(json, file) {
 			// Textura animada (quadros empilhados na vertical), mesma velocidade do Blockbench
 			fps: project.modelFormat === 'java_block' ? 1000 / Math.max(16.66, 50 * (tex.frame_time || 1)) : Math.max(1, tex.fps || 7),
 			frameOrderType: tex.frame_order_type || 'loop',
+			renderSides: tex.render_sides || 'auto',
 			frameOrder: tex.frame_order || '',
 		});
 	});

@@ -56,6 +56,10 @@ const MATH = {
 	die_roll_integer: (n, a, b) => Math.round(seeded(a, b, n + 1)) * n,
 };
 
+export function isMathName(name) {
+	return Object.prototype.hasOwnProperty.call(MATH, name);
+}
+
 function tokenize(src) {
 	const tokens = [];
 	let i = 0;
@@ -215,6 +219,60 @@ export function evalMolang(src, ctx) {
 
 export function isMolangText(value) {
 	return typeof value === 'string' && value.trim() !== '' && !/^-?\d*\.?\d+(e-?\d+)?$/i.test(value.trim());
+}
+
+// ---------------------------------------------------------------------------
+// Editar um valor que tem Molang (gizmo, slider…): a expressão fica e o ajuste entra como número
+// na frente dela: "número + molang".
+// ---------------------------------------------------------------------------
+const OFFSET = /^\s*(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([+-])\s*(\S[\s\S]*)$/i;
+const round4 = (n) => Math.round(n * 10000) / 10000;
+
+// Operador que "ganha" da soma fora de parênteses (a > b, a ? b : c…): a expressão precisa ir entre parênteses
+function needsParens(src) {
+	let depth = 0;
+	for (const c of src.replace(/'[^']*'?/g, '')) {
+		if ('([{'.includes(c)) depth++;
+		else if (')]}'.includes(c)) depth--;
+		else if (depth === 0 && '?<>=!&|'.includes(c)) return true;
+	}
+	return false;
+}
+
+// Soma um número ao valor de um eixo (número ou expressão). Somar de novo atualiza o mesmo número
+export function addToValue(value, delta) {
+	if (!isMolangText(value)) return round4((Number(value) || 0) + delta);
+	const src = String(value).trim();
+	if (Math.abs(delta) < 5e-4 || compileMolang(src).error) return value;
+	// Várias instruções ou return: soma no valor que elas devolvem (o return, ou a última)
+	if (src.includes(';') || /^return\b/i.test(src)) {
+		const ret = [...src.matchAll(/\breturn\b/gi)].pop();
+		const body = src.replace(/[;\s]+$/, '');
+		const at = ret ? ret.index + ret[0].length : body.lastIndexOf(';') + 1;
+		const semi = src.indexOf(';', at);
+		const end = semi < 0 ? src.length : semi;
+		const part = src.slice(at, end);
+		if (!part.trim() || (!ret && /^[^=!<>]*=[^=]/.test(part))) return value;
+		const out = src.slice(0, at) + (at ? ' ' : '') + addToValue(part.trim(), delta) + src.slice(end);
+		return compileMolang(out).error ? value : out;
+	}
+	const m = OFFSET.exec(src);
+	const own = m && !needsParens(m[3]);
+	const total = round4((own ? Number(m[1]) : 0) + delta);
+	const sign = own ? m[2] : '+';
+	const rest = own ? m[3] : needsParens(src) ? '(' + src + ')' : src;
+	if (total === 0 && sign === '+') return rest;
+	return total + ' ' + sign + ' ' + rest;
+}
+
+// Ponto de keyframe com os valores pedidos no tempo de ctx: eixo em Molang mantém a expressão
+export function pointWithValues(old, values, ctx) {
+	const out = {};
+	['x', 'y', 'z'].forEach((axis, i) => {
+		const cur = old && old[axis];
+		out[axis] = isMolangText(cur) ? addToValue(cur, values[i] - evalMolang(cur, ctx)) : round4(values[i]);
+	});
+	return out;
 }
 
 // Modelos prontos para o painel do keyframe
