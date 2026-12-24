@@ -258,15 +258,39 @@ export const modelingMethods = {
 		const range = rows.slice(Math.min(a, b), Math.max(a, b) + 1);
 		this.modelSelect([...this.selection.filter(id => !range.includes(id)), ...range.filter(id => id !== uuid), uuid]);
 	},
+	// Hierarquia: abre os grupos acima do selecionado e rola até ele ficar no meio
+	modelReveal(id = this.selected) {
+		if (!this.modeling || !id || !this.project) return;
+		const open = (nodes) => nodes.some(n => {
+			if (n.uuid === id) return true;
+			if (!n.children || !open(n.children)) return false;
+			if (n.open === false) this.$set(n, 'open', true);
+			return true;
+		});
+		if (!open(this.project.outliner)) return;
+		this.$nextTick(() => {
+			const list = this.$el.querySelector('.outliner'), row = list && list.querySelector('.outliner-row.selected');
+			if (!row) return;
+			let box = list.parentElement;
+			while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+			if (!box) return;
+			const r = row.getBoundingClientRect(), b = box.getBoundingClientRect();
+			// Clique na própria lista: a linha já está sob o mouse e não pode fugir (duplo clique, arraste)
+			if (list.matches(':hover') && r.top >= b.top && r.bottom <= b.bottom) return;
+			box.scrollTop += (r.top + r.bottom - b.top - b.bottom) / 2;
+		});
+	},
 	// No viewport o clique pega o próprio cubo; Shift sobe para o bone e, de novo, para o pai dele
 	modelPick(uuid, mods) {
 		if (mods.ctrl) { this.toggleSelect(uuid); return; }
 		if (mods.shift && uuid) {
 			const doc = docOf(this.project.source), up = this.selected && (this.selected === uuid || doc.isInside(uuid, this.selected)) ? doc.parent.get(this.selected) : doc.parent.get(uuid);
 			this.select(up || this.selected || uuid);
+			this.modelReveal();
 			return;
 		}
 		this.select(uuid);
+		this.modelReveal(); // também quando já era o selecionado e a lista foi rolada
 	},
 
 	// ---------------- Painel Elemento ----------------
@@ -322,10 +346,6 @@ export const modelingMethods = {
 			return kind === 'cube' ? doc.addCube(parent, this.project.textures.length ? 0 : null) : doc.addGroup(parent);
 		});
 		if (id) { this.modelReveal(id); this.select(id); if (kind !== 'cube') this.modelRenaming = id; }
-	},
-	modelReveal(id) {
-		const doc = docOf(this.project.source);
-		for (let p = doc.parent.get(id); p; p = doc.parent.get(p)) { const n = this.findNode(p); if (n) this.$set(n, 'open', true); }
 	},
 	modelDuplicate() {
 		const ids = this.modelIds();

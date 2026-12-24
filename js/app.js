@@ -69,7 +69,7 @@ Vue.component('outliner-node', {
 	},
 	template: `
 		<li v-if="node.kind !== 'point' || ui.modeling">
-			<div class="outliner-row" :draggable="ui.modeling && ui.modelRenaming !== node.uuid"
+			<div class="outliner-row" :data-uuid="node.uuid" :draggable="ui.modeling && ui.modelRenaming !== node.uuid"
 				@dragstart="ui.modelDragRow(node, $event)" @dragover="ui.modelOverRow(node, $event)" @drop="ui.modelDropRow(node, $event)" @dragend="ui.modelDrag = ui.modelDrop = null"
 				@dblclick="ui.modeling && (ui.modelRenaming = node.uuid)" @contextmenu.prevent="ui.openOutlinerMenu(node.uuid, $event)"
 				:class="[dropClass, { selected: selected === node.uuid, 'multi-selected': selected !== node.uuid && selection && selection.includes(node.uuid), hidden: !node.visible }]"
@@ -675,7 +675,7 @@ new Vue({
 		mirrorPhaseCustom() { this.saveSettings(); },
 		defaultInterpolation() { this.saveSettings(); },
 		project() { this.layerAnims = []; if (this.modeling && !this.canModel) this.setModeling(false); },
-		selected() { this.syncHitboxes(); },
+		selected() { this.syncHitboxes(); this.modelReveal(); },
 		onionEnabled() { this.updateOnion(); },
 		onionTime() { this.updateOnion(); },
 		openLastOnStart() { this.saveSettings(); },

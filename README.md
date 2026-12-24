@@ -134,7 +134,7 @@ Na timeline, arrastar numa área vazia desenha uma caixa de seleção de keyfram
 - **Seleção:** clique no modelo pega o cubo; `Shift`+clique sobe para o bone e, de novo, para o pai. Na hierarquia, `Ctrl` soma e `Shift` seleciona o intervalo.
 - **Ferramentas:** Mover (`V`), Redimensionar (`S`, arraste a seta do lado que cresce; `Alt` = os dois lados), Girar (`R`), Pivô (`P`, a geometria não se move) e `G`. O snap de posição daqui é separado do snap da animação.
 - **Pivô:** Centralizar (`Shift+P`, média dos itens diretos do bone, como no Blockbench), centro da caixa, base, pivô do pai ou origem.
-- **Hierarquia:** arraste para dentro, antes ou depois de outro item (`Alt` duplica). *Manter no lugar* compensa posição e rotação; desligado, os números ficam como estão. Duplo clique ou `F2` renomeia.
+- **Hierarquia:** selecionar no modelo abre os grupos e centraliza o item na lista; arraste para dentro, antes ou depois de outro item (`Alt` duplica). *Manter no lugar* compensa posição e rotação; desligado, os números ficam como estão. Duplo clique ou `F2` renomeia.
 - **Bones e cubos:** novo bone (`Ctrl+G`), novo cubo (`Ctrl+N`), agrupar (`Ctrl+Shift+G`), desagrupar (`Ctrl+Shift+U`), duplicar, excluir, espelhar em X/Y/Z, inflar e trocar a textura. O olho da hierarquia, neste modo, fica salvo no arquivo.
 - **Animações:** continuam ligadas aos bones. Alvos de IK e Look At acompanham o bone; excluir um bone exclui os keyframes e modificadores dele. Tudo entra no desfazer.
 - **Arquivo:** campos que o AnimatorBench não usa são preservados. Meshes, localizadores e null objects se movem com o bone.
