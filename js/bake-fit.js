@@ -64,7 +64,8 @@ function toQuat(x, y, z, base, inv, out, o) {
 // conferindo também a VELOCIDADE, não só o ângulo: é ela que deixa o movimento "duro" quando se perde.
 // Faixas com position: true são de posição (px): 1° de precisão vale 0,2 px.
 const PX_TO_DEG = 5;
-export function fitRotationCurves(tracksIn, tolerance, { loop = false, springy = false } = {}) {
+export function fitRotationCurves(tracksIn, tolerance, { loop = false, springy = false, sync = null } = {}) {
+	if (sync) return fitSyncedCurves(tracksIn, tolerance, sync, loop);
 	const n = tracksIn[0].points.length;
 	const keyIdx0 = tracksIn[0].points.map((p, i) => i).filter(i => tracksIn[0].points[i].key !== false || i === 0 || i === n - 1);
 	const perFrame = keyIdx0.length > 1 ? Math.max(1, Math.round((n - 1) / (keyIdx0.length - 1))) : 1;
@@ -298,4 +299,94 @@ export function fitRotationCurves(tracksIn, tolerance, { loop = false, springy =
 	}
 	if (!best) best = finest;
 	return out(best.idx, best.vals, 'catmullrom');
+}
+
+// Bake do IK: as pernas e os parentes que as carregam (corpo, quadril…) recebem keyframes nos MESMOS tempos
+// e com a mesma interpolação. O pé fica parado porque a perna desfaz, a cada instante, o movimento do
+// parente; com os keyframes desencontrados os dois só combinam nos keyframes e o pé treme entre eles.
+// Os valores são os exatos de cada tempo (sem suavizar) e o que se confere é a POSIÇÃO das articulações e
+// da ponta da cadeia, em pixels: mais uma coluna de keyframes entra onde ela se afasta do resultado.
+// sync: { nodes: [{ parent, pos, quat, scale, rot, loc }], checks: [{ node, p }], size: comprimento da cadeia }, com os parentes antes dos
+// filhos. pos/quat/scale: valores por amostra (ou um só, se parado); rot/loc: faixa que os substitui, ou -1.
+// Faixa com driver: true é de um parente; amostras com fixed: true são keyframes dele e sempre ficam.
+export function fitSyncedCurves(tracks, tolerance, { nodes, checks, size }, loop) {
+	const pts = tracks[0].points, n = pts.length;
+	// 1° de precisão vale 1 px numa perna de 100 px ou mais; nas menores, proporcional ao tamanho
+	const tolPx = Math.max(0.02, tolerance * Math.min(1, size / 100)), tolDeg = Math.max(0.02, tolerance * 0.3);
+	const at = (list, i) => list[list.length > 1 ? i : 0];
+	const world = nodes.map(() => new Float64Array(12)), q = new Float64Array(4);
+	// Posição dos pontos conferidos na amostra i, com os valores das faixas em vals
+	const solve = (i, vals, out) => {
+		nodes.forEach((nd, k) => {
+			let p = at(nd.pos, i), r = at(nd.quat, i);
+			const s = at(nd.scale, i), W = world[k];
+			if (nd.loc >= 0) { const v = vals[nd.loc]; p = [nd.base[0] + tracks[nd.loc].inv * v[0], nd.base[1] + v[1], nd.base[2] + v[2]]; }
+			if (nd.rot >= 0) { const v = vals[nd.rot], tr = tracks[nd.rot]; toQuat(v[0], v[1], v[2], tr.base, tr.inv, q, 0); r = q; }
+			const [x, y, z, w] = r;
+			const m = [(1 - 2 * (y * y + z * z)) * s[0], 2 * (x * y - z * w) * s[1], 2 * (x * z + y * w) * s[2], p[0],
+				2 * (x * y + z * w) * s[0], (1 - 2 * (x * x + z * z)) * s[1], 2 * (y * z - x * w) * s[2], p[1],
+				2 * (x * z - y * w) * s[0], 2 * (y * z + x * w) * s[1], (1 - 2 * (x * x + y * y)) * s[2], p[2]];
+			if (nd.parent < 0) { W.set(m); return; }
+			const P = world[nd.parent];
+			for (let a = 0; a < 12; a += 4) for (let b = 0; b < 4; b++) W[a + b] = P[a] * m[b] + P[a + 1] * m[4 + b] + P[a + 2] * m[8 + b] + (b === 3 ? P[a + 3] : 0);
+		});
+		checks.forEach(({ node, p }, k) => {
+			const W = world[node];
+			for (let a = 0; a < 3; a++) out[k * 3 + a] = W[a * 4] * p[0] + W[a * 4 + 1] * p[1] + W[a * 4 + 2] * p[2] + W[a * 4 + 3];
+		});
+		return out;
+	};
+	const truth = pts.map((_, i) => solve(i, tracks.map(tr => tr.points[i].v), new Float64Array(checks.length * 3)));
+	const got = new Float64Array(checks.length * 3), vals = tracks.map(() => [0, 0, 0]);
+	// Erro (em tolerâncias) da amostra i, dentro do trecho sg
+	const errorAt = (idx, sg, i) => {
+		const K = idx.length, wrap = loop && K >= 3, t0 = pts[idx[sg]].t, u = (pts[i].t - t0) / Math.max(pts[idx[sg + 1]].t - t0, 1e-9);
+		const w = catmullWeights(u);
+		const id = [idx[sg > 0 ? sg - 1 : wrap ? K - 2 : sg], idx[sg], idx[sg + 1], idx[sg + 2 < K ? sg + 2 : wrap ? 1 : sg + 1]];
+		let e = 0;
+		tracks.forEach((tr, k) => {
+			const P = tr.points, v = vals[k];
+			let own = 0;
+			for (let c = 0; c < 3; c++) { v[c] = w[0] * P[id[0]].v[c] + w[1] * P[id[1]].v[c] + w[2] * P[id[2]].v[c] + w[3] * P[id[3]].v[c]; own = Math.max(own, Math.abs(v[c] - P[i].v[c])); }
+			if (tr.driver) e = Math.max(e, own / (tr.position ? tolPx : tolDeg)); // o que mais ele carrega também não pode mudar
+		});
+		solve(i, vals, got);
+		for (let k = 0; k < got.length; k += 3) e = Math.max(e, Math.hypot(got[k] - truth[i][k], got[k + 1] - truth[i][k + 1], got[k + 2] - truth[i][k + 2]) / tolPx);
+		return e;
+	};
+	const fixed = new Set([0, n - 1]);
+	pts.forEach((p, i) => { if (p.fixed) fixed.add(i); });
+	let idx = [...fixed].sort((x, y) => x - y);
+	for (let grew = true; grew;) {
+		grew = false;
+		const next = [idx[0]];
+		for (let sg = 0; sg < idx.length - 1; sg++) {
+			const lo = idx[sg], hi = idx[sg + 1];
+			let worst = 1, any = 0, pick = -1;
+			for (let i = lo + 1; i < hi; i++) {
+				const e = errorAt(idx, sg, i);
+				any = Math.max(any, e);
+				// fora dos quadros inteiros só quando nem um keyframe por quadro acompanha (um estalo do IK)
+				if (pts[i].key !== false && e > worst) { worst = e; pick = i; }
+			}
+			if (pick < 0 && any > 1) {
+				let mid = -1;
+				for (let i = lo + 1; i < hi; i++) if (pts[i].key !== false && (mid < 0 || Math.abs(2 * i - lo - hi) < Math.abs(2 * mid - lo - hi))) mid = i;
+				if (mid < 0 && any > 2) mid = (lo + hi) >> 1;
+				pick = mid;
+			}
+			if (pick > lo) { next.push(pick); grew = true; }
+			next.push(hi);
+		}
+		idx = next;
+	}
+	// Tira as colunas que deixaram de fazer falta
+	for (let x = idx.length - 2; x > 0; x--) {
+		if (fixed.has(idx[x])) continue;
+		const less = idx.filter((_, k) => k !== x);
+		let ok = true;
+		for (let sg = Math.max(0, x - 2); ok && sg <= Math.min(less.length - 2, x + 1); sg++) for (let i = less[sg] + 1; ok && i < less[sg + 1]; i++) ok = errorAt(less, sg, i) <= 1;
+		if (ok) idx = less;
+	}
+	return tracks.map(tr => idx.map(i => ({ t: pts[i].t, v: tr.points[i].v.slice(), interpolation: 'catmullrom' })));
 }
