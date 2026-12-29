@@ -349,6 +349,7 @@
 					<div class="model-field" v-if="modelNode.rotation"><span>Rotação</span><div class="xyz-row">
 						<input v-for="(a, i) in ['x', 'y', 'z']" :key="a" type="number" step="any" :class="'ax-' + a" :value="modelNode.rotation[i]" @change="modelField('rotation', i, $event.target.value)">
 					</div></div>
+					<button class="tool small" v-if="modelNode.rotation && (modelNode.kind === 'group' || modelNode.kind === 'mesh')" :disabled="selection.length === 1 && !modelNode.rotation.some(Boolean)" @click="modelApplyRotation" :title="'A rotação vira 0, 0, 0 e o modelo e as animações continuam como estão (' + combo('model_apply_rotation') + ')'">Aplicar rotação</button>
 					<label v-if="modelNode.inflate !== null">Inflar<input type="number" step="any" :value="modelNode.inflate" @change="modelField('inflate', 0, $event.target.value)"></label>
 					<label v-if="modelNode.texture !== null">Textura
 						<select :value="modelNode.texture" @change="modelSetTexture(Number($event.target.value))">

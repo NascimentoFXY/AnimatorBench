@@ -177,6 +177,27 @@ export class ModelDoc {
 		if (this.kind(id) === 'point' && !this.get(id).rotation) return;
 		this.edit(id).rotation = rot.map(clean);
 	}
+	// Zera a rotação sem nada sair do lugar: ela passa para o que está dentro (bones e elementos; vértices, na
+	// mesh). Um cubo não guarda a própria rotação de outro jeito, então fica de fora. Devolve quantos mudaram
+	applyRotation(ids) {
+		let done = 0;
+		// De cima para baixo: um filho também selecionado recebe a rotação do pai antes de aplicar a dele
+		for (const id of this.order().filter(x => ids.includes(x))) {
+			const kind = this.kind(id);
+			if ((kind !== 'group' && kind !== 'mesh') || !this.rotation(id).some(Boolean)) continue;
+			const q = this.quat(id);
+			if (kind === 'mesh') { const e = this.edit(id); for (const k in e.vertices) e.vertices[k] = turn(vec(e.vertices[k]), q).map(clean); }
+			else for (const c of this.kids.get(id)) {
+				const turned = q.clone().multiply(this.quat(c));
+				this.shift(c, sub(this.out(id, this.pivot(c)), this.pivot(c)));
+				if (this.get(c).type === 'locator' && !this.get(c).rotation) this.edit(c).rotation = [0, 0, 0];
+				this.setRotation(c, eulerNear(turned, this.rotation(c), this.eulerOrder(c)));
+			}
+			this.edit(id).rotation = [0, 0, 0];
+			done++;
+		}
+		return done;
+	}
 	// Gira cada um no próprio pivô por uma rotação do mundo
 	rotateWorld(ids, q) {
 		for (const id of this.top(ids)) {

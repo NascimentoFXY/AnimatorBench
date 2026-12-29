@@ -1,8 +1,10 @@
 // Modo Modelar: a tela de edição do modelo (hierarquia, pivôs, cubos). As contas ficam em model-edit.js;
 // aqui estão a seleção, o gizmo, o painel e o histórico. Misturado na instância do Vue: `this` é o app.
 import * as THREE from 'three';
-import { parseOutliner } from './formats.js';
+import { parseOutliner, uuid } from './formats.js';
 import { ModelDoc, formatWarning } from './model-edit.js';
+import { rotationToQuat, quatToRotation, prepareAnimation, sampleChannel } from './animation.js';
+import { isMolangText } from './molang.js';
 
 let ctx = null; // { viewport(), alt(), setParents(map) }
 export function setModelContext(c) { ctx = c; }
@@ -18,6 +20,126 @@ const show = (v) => Math.round(v * 1e4) / 1e4 + 0;
 function statesOf(project) {
 	if (!states.has(project)) states.set(project, { next: 1, map: new Map([[project.modelRev || 0, project.source]]) });
 	return states.get(project);
+}
+
+// Keyframes a mais, só onde a curva convertida se afasta mais de 1° da original. Ficam em quadros inteiros; entre
+// dois quadros vizinhos, só se o desvio passar de 4° (giros perto de 90°, em que os ângulos Euler dão um salto)
+function fillGaps(keys, original, curveOf, fn, base, inv, fps) {
+	const list = keys.slice(), added = [], q = new THREE.Quaternion(), round = (v) => Math.round(v * 1e4) / 1e4 + 0;
+	const tried = new Set(), whole = fps;
+	let limit = 1 * Math.PI / 180;
+	for (let pass = 0; pass < 60; pass++) {
+		const curve = curveOf(list), fresh = [];
+		for (let i = 0; i < list.length - 1; i++) {
+			const a = list[i], b = list[i + 1];
+			if (a.interpolation === 'step') continue;
+			let worst = limit, at = null, value = null;
+			for (let f = Math.floor(a.time * fps) + 1; f / fps < b.time - 1e-3; f++) {
+				const t = round(f / fps);
+				if (t - a.time < 1e-3 || tried.has(t)) continue;
+				const now = sampleChannel(curve, t), want = fn(sampleChannel(original, t), now);
+				const e = rotationToQuat(want, base, inv, q).angleTo(rotationToQuat(now, base, inv));
+				if (e > worst) { worst = e; at = t; value = want; }
+			}
+			if (at === null) continue;
+			tried.add(at);
+			const k = { uuid: uuid(), channel: a.channel, time: at, interpolation: a.interpolation, dataPoints: [{ x: round(value[0]), y: round(value[1]), z: round(value[2]) }] };
+			if (a.interpolation === 'bezier' || b.interpolation === 'bezier') {
+				// Alças na inclinação da curva original, para o keyframe novo não criar uma parada
+				const h = 1e-3, p = fn(sampleChannel(original, at - h), value), n = fn(sampleChannel(original, at + h), value), slope = value.map((_, j) => (n[j] - p[j]) / (2 * h));
+				const l = (at - a.time) / 3, r = (b.time - at) / 3;
+				k.interpolation = 'bezier';
+				k.bezier = { lt: [-l, -l, -l], lv: slope.map(s => round(-s * l)), rt: [r, r, r], rv: slope.map(s => round(s * r)) };
+			}
+			fresh.push(k);
+		}
+		if (!fresh.length) {
+			if (fps !== whole) break;
+			fps *= 4; limit *= 4;
+			continue;
+		}
+		added.push(...fresh);
+		list.push(...fresh);
+		list.sort((a, b) => a.time - b.time);
+	}
+	return added;
+}
+
+// Depois de Aplicar Rotação os eixos dos bones são outros: reescreve os keyframes para o movimento continuar o
+// mesmo. Exato em cada keyframe; onde a curva entre eles se afastaria da original, entra um keyframe a mais. Devolve
+// o que não deu para converter
+export function convertAnimations(project, before, after) {
+	const DEG = Math.PI / 180, inv = project.invertAnimationAxes ? -1 : 1, none = { x: 0, y: 0, z: 0 }, left = new Set();
+	const base = (doc, id) => { const r = doc.rotation(id); return { x: r[0] * DEG, y: r[1] * DEG, z: r[2] * DEG }; };
+	const own = (doc, id) => (id ? doc.worldQuat(doc.parent.get(id)).multiply(doc.quat(id)) : new THREE.Quaternion());
+	// Giro que leva os eixos antigos do bone aos novos
+	const frames = new Map(), still = new THREE.Quaternion();
+	const frameOf = (id) => { if (!frames.has(id)) frames.set(id, own(after, id).invert().multiply(own(before, id))); return frames.get(id); };
+	const moved = (q) => q.angleTo(still) > 1e-4;
+	const changed = [...after.groups.keys()].filter(id => moved(frameOf(id)) || moved(frameOf(after.parent.get(id))));
+	const byName = new Map(changed.map(id => [after.get(id).name, id]));
+	const arr = (p) => [p.x, p.y, p.z].map(v => Number(v) || 0), round = (v) => Math.round(v * 1e4) / 1e4 + 0;
+	for (const anim of project.animations) for (const a of anim.animators) {
+		const id = after.isGroup(a.target) ? a.target : byName.get(a.name);
+		if (!changed.includes(id)) continue;
+		const F = frameOf(id), P = frameOf(after.parent.get(id)), Fi = F.clone().invert(), b0 = base(before, id), b1 = base(after, id);
+		const spin = (v, q) => { const p = new THREE.Vector3(inv * v[0], v[1], v[2]).applyQuaternion(q); return [inv * p.x, p.y, p.z]; };
+		const turnKey = (from, to) => (v, ref) => quatToRotation(P.clone().multiply(rotationToQuat(v, from, inv)).multiply(Fi), to, inv, ref);
+		const adjust = (v, ref) => quatToRotation(F.clone().multiply(rotationToQuat(v, none, inv)).multiply(Fi), none, inv, ref);
+		// Escala: só troca de eixo em giros de 90°; igual nos três eixos não muda
+		const m = new THREE.Matrix4().makeRotationFromQuaternion(F).elements, col = [0, 1, 2].map(r => [0, 1, 2].findIndex(c => Math.abs(m[c * 4 + r]) > 0.9999));
+		const channels = {
+			rotation: moved(P) || moved(F) ? turnKey(b0, b1) : null, adjust: moved(F) ? adjust : null, position: moved(P) ? (v) => spin(v, P) : null,
+			scale: moved(F) ? (v) => (Math.abs(v[0] - v[1]) < 1e-6 && Math.abs(v[1] - v[2]) < 1e-6 ? v : col.includes(-1) ? null : col.map(c => v[c])) : null,
+		};
+		for (const ch in channels) {
+			const fn = channels[ch], keys = a.keyframes.filter(k => k.channel === ch).sort((x, y) => x.time - y.time);
+			if (!fn || !keys.length) continue;
+			const molang = keys.some(k => k.dataPoints.some(p => [p.x, p.y, p.z].some(isMolangText)));
+			if (molang || (ch === 'scale' && keys.some(k => k.dataPoints.some(p => !fn(arr(p)))))) { left.add(after.get(id).name + (molang ? ' (Molang)' : ' (escala)')); continue; }
+			// Anda em passos curtos a partir do repouso: assim voltas de mais de 180° não se perdem
+			const walk = ch === 'rotation' || ch === 'adjust';
+			const curveOf = (list) => prepareAnimation({ ...anim, animators: [{ target: '', keyframes: list }] }).tracks[0].channels[ch];
+			const original = walk && curveOf(keys);
+			let at = [0, 0, 0], ref = [0, 0, 0];
+			const go = (v) => {
+				if (!walk) return fn(v);
+				const n = Math.max(1, Math.ceil(Math.max(...v.map((x, i) => Math.abs(x - at[i]))) / 15)), from = at;
+				for (let s = 1; s <= n; s++) ref = fn(from.map((x, i) => x + (v[i] - x) * s / n), ref);
+				at = v;
+				return ref;
+			};
+			for (const k of keys) {
+				const old = k.dataPoints.map(arr), made = old.map(go);
+				if (k.bezier) for (const [h, i] of [['lv', 0], ['rv', made.length - 1]]) {
+					const v = old[i].map((x, j) => x + (Number(k.bezier[h][j]) || 0)), w = walk ? fn(v, made[i]) : fn(v);
+					if (w) k.bezier[h] = w.map((x, j) => round(x - made[i][j]));
+				}
+				k.dataPoints = made.map(v => ({ x: round(v[0]), y: round(v[1]), z: round(v[2]) }));
+			}
+			if (walk) a.keyframes.push(...fillGaps(keys, original, curveOf, fn, ch === 'rotation' ? b1 : none, inv, anim.snapping || 24));
+		}
+	}
+	for (const id of changed) {
+		const F = frameOf(id), name = after.get(id).name;
+		if (!moved(F) && !moved(frameOf(after.parent.get(id)))) continue;
+		const c = moved(F) && (project.controls || {})[id];
+		if (c) {
+			c.offset = new THREE.Vector3(...(c.offset || [0, 0, 0]).map(Number)).applyQuaternion(F).toArray().map(round);
+			c.rotation = quatToRotation(F.clone().multiply(rotationToQuat((c.rotation || [0, 0, 0]).map(Number), none, 1)), none, 1).map(round);
+		}
+		if (moved(F) && (project.hitboxes || {})[id]) left.add(name + ' (hitbox)');
+		for (const anim of project.animations) for (const x of anim.modifiers || []) {
+			if (x.bone !== id) continue;
+			if (x.type === 'ik' && moved(F)) {
+				if (anim.animators.some(t => t.target === x.uuid && t.keyframes.some(k => /^param:offset/.test(k.channel)))) left.add(name + ' (offset do IK)');
+				else { const o = new THREE.Vector3(...['X', 'Y', 'Z'].map(k => Number(x['offset' + k]) || 0)); if (o.length()) o.applyQuaternion(F).toArray().forEach((v, i) => { x['offset' + 'XYZ'[i]] = round(v); }); }
+			}
+			if (x.type === 'limitrot') left.add(name + ' (Limit Rotation)');
+			if (x.type === 'noise' && moved(F)) left.add(name + ' (Ruído)');
+		}
+	}
+	return [...left];
 }
 
 // Modelo editado, para a recuperação e a recarga ao vivo (undefined: igual ao arquivo aberto)
@@ -332,6 +454,19 @@ export const modelingMethods = {
 		const n = this.modelEdit('Centralizar pivô de ' + this.modelNames(ids), (doc) => doc.centerPivot(ids, where) || false);
 		if (!n) this.flash('Não há geometria na seleção para centralizar o pivô.');
 	},
+	// Aplicar Rotação (como no Blender): a rotação do bone vira 0, 0, 0 e o modelo e as animações ficam como estão
+	modelApplyRotation() {
+		if (!this.canModel) return;
+		const before = docOf(this.project.source), ids = this.selection.filter(id => before.has(id)), ok = ids.filter(id => ['group', 'mesh'].includes(before.kind(id)));
+		if (!ok.length) { this.flash(ids.length ? 'Um cubo sozinho não tem para onde passar a rotação. Selecione o bone.' : 'Selecione um bone.'); return; }
+		const n = this.modelEdit('Aplicar rotação de ' + this.modelNames(ok), (doc) => doc.applyRotation(ok) || false);
+		if (!n) { if (!this.saving) this.flash('A rotação já é 0, 0, 0.', 'info'); return; }
+		const left = convertAnimations(this.project, before, docOf(this.project.source));
+		this.syncHitboxes();
+		this.refreshPose();
+		if (left.length) this.flash('Rotação aplicada. Confira o que não deu para converter: ' + left.slice(0, 6).join(', ') + (left.length > 6 ? ' e mais ' + (left.length - 6) : '') + '.');
+		else this.flash('Rotação aplicada.', 'info');
+	},
 	// Pivô para o do pai, ou para a origem do modelo
 	modelPivotTo(where) {
 		const ids = this.modelIds();
@@ -432,6 +567,7 @@ export const modelingMethods = {
 			tool_move_global: () => { this.space = 'world'; this.setModelTool('move'); }, tool_rotate_global: () => { this.space = 'world'; this.setModelTool('rotate'); },
 			model_pivot: () => this.setModelTool('pivot'), model_center_pivot: () => this.modelCenterPivot('average'),
 			model_center_pivot_box: () => this.modelCenterPivot('center'), model_center_pivot_base: () => this.modelCenterPivot('base'),
+			model_apply_rotation: () => this.modelApplyRotation(),
 			model_add_cube: () => this.modelAdd('cube'), model_add_group: () => this.modelAdd('group'),
 			model_group: () => this.modelGroup(), model_ungroup: () => this.modelUngroup(),
 			model_rename: () => { this.modelReveal(this.selected); this.modelRenaming = this.selected; },
@@ -454,6 +590,7 @@ export const modelingMethods = {
 			{ id: 'pivot', label: 'Mais opções de pivô', enabled: any, children: [
 				A('model_center_pivot_box', 'No centro da caixa da geometria'), A('model_center_pivot_base', 'Na base da geometria'),
 				{ id: 'pivot_parent', label: 'No pivô do bone pai', enabled: true, run: () => this.modelPivotTo('parent') }, { id: 'pivot_zero', label: 'Na origem (0, 0, 0)', enabled: true, run: () => this.modelPivotTo('zero') }] }, sep,
+			A('model_apply_rotation', 'Aplicar rotação', any && n.kind !== 'cube'), sep,
 			A('model_group', 'Agrupar em um bone', any), A('model_ungroup', 'Desagrupar', !!group),
 			A('duplicate', 'Duplicar', any), A('model_rename', 'Renomear', any), A('delete_keyframes', 'Excluir', any), sep,
 			{ id: 'flip', label: 'Espelhar', enabled: any, children: [A('model_flip_x', 'Em X'), A('model_flip_y', 'Em Y'), A('model_flip_z', 'Em Z')] }, sep,

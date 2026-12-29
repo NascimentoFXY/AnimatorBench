@@ -615,6 +615,7 @@ new Vue({
 				...(this.modeling ? [{ id: 'model', label: 'Modelo', items: [
 					item('model_add_cube', 'Novo cubo'), item('model_add_group', 'Novo bone'), sep,
 					item('model_center_pivot', 'Centralizar pivô', !!this.modelNode), item('model_center_pivot_box', 'Pivô no centro da caixa da geometria', !!this.modelNode), item('model_center_pivot_base', 'Pivô na base da geometria', !!this.modelNode), sep,
+					item('model_apply_rotation', 'Aplicar rotação', !!this.modelNode && this.modelNode.kind !== 'cube'), sep,
 					item('model_group', 'Agrupar em um bone', !!this.modelNode), item('model_ungroup', 'Desagrupar', !!this.modelNode && this.modelNode.kind === 'group'), item('duplicate', 'Duplicar', !!this.modelNode), item('model_rename', 'Renomear', !!this.modelNode), item('delete_keyframes', 'Excluir', !!this.modelNode), sep,
 					item('model_flip_x', 'Espelhar em X', !!this.modelNode), item('model_flip_y', 'Espelhar em Y', !!this.modelNode), item('model_flip_z', 'Espelhar em Z', !!this.modelNode),
 				] }] : [{ id: 'animation', label: 'Animação', items: [

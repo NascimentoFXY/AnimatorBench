@@ -48,6 +48,7 @@ export const ACTIONS = [
 	{ id: 'model_center_pivot', label: 'Centralizar pivô na geometria', category: 'Modelar', default: 'Shift+P', mode: 'model' },
 	{ id: 'model_center_pivot_box', label: 'Pivô no centro da caixa da geometria', category: 'Modelar', default: '', mode: 'model' },
 	{ id: 'model_center_pivot_base', label: 'Pivô na base da geometria', category: 'Modelar', default: '', mode: 'model' },
+	{ id: 'model_apply_rotation', label: 'Aplicar rotação (fica 0, 0, 0 sem mudar o modelo)', category: 'Modelar', default: 'Ctrl+Alt+R', mode: 'model' },
 	{ id: 'model_add_cube', label: 'Novo cubo', category: 'Modelar', default: 'Ctrl+N', mode: 'model' },
 	{ id: 'model_add_group', label: 'Novo bone', category: 'Modelar', default: 'Ctrl+G', mode: 'model' },
 	{ id: 'model_group', label: 'Agrupar a seleção em um bone', category: 'Modelar', default: 'Ctrl+Shift+G', mode: 'model' },
