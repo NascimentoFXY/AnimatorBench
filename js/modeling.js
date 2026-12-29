@@ -476,6 +476,8 @@ export const modelingMethods = {
 	// Bone que recebe um item novo: o selecionado, ou o pai do cubo selecionado
 	modelTargetParent(doc) { const id = this.selected; return !id || !doc.has(id) ? null : doc.isGroup(id) ? id : doc.parent.get(id); },
 	modelAdd(kind) {
+		// Vários selecionados: o bone novo nasce em volta deles
+		if (kind === 'group' && this.selection.length > 1 && this.modelIds().length) { this.modelGroup(); return; }
 		const id = this.modelEdit(kind === 'cube' ? 'Novo cubo' : 'Novo bone', (doc) => {
 			const parent = this.modelTargetParent(doc);
 			return kind === 'cube' ? doc.addCube(parent, this.project.textures.length ? 0 : null) : doc.addGroup(parent);

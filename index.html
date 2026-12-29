@@ -156,7 +156,7 @@
 					</span>
 				</h3>
 				<div class="model-bar" v-if="modeling">
-					<button class="tool small" @click="modelAdd('group')" :title="'Novo bone dentro do selecionado (' + combo('model_add_group') + ')'">+ Bone</button>
+					<button class="tool small" @click="modelAdd('group')" :title="(selection.length > 1 ? 'Novo bone com os itens selecionados dentro dele (' : 'Novo bone dentro do selecionado (') + combo('model_add_group') + ')'">+ Bone</button>
 					<button class="tool small" @click="modelAdd('cube')" :title="'Novo cubo dentro do bone selecionado (' + combo('model_add_cube') + ')'">+ Cubo</button>
 					<label title="Ao arrastar para outro bone, compensa a posição e a rotação para nada sair do lugar. Desligado: mantém os números, como no Blockbench"><input type="checkbox" v-model="modelKeep"> Manter no lugar</label>
 				</div>

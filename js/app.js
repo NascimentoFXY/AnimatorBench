@@ -58,6 +58,8 @@ Vue.component('molang-field', MolangField);
 Vue.component('outliner-node', {
 	name: 'outliner-node',
 	props: ['node', 'depth', 'selected', 'selection'],
+	// Ao abrir o campo de renomear, o nome já vem todo selecionado: é só digitar
+	directives: { selectText: { inserted(el) { el.focus({ preventScroll: true }); el.select(); } } },
 	computed: {
 		// Guardado no próprio nó: recolher/expandir todos funciona e o estado sobrevive à troca de aba
 		open() { return this.node.open !== false; },
@@ -78,7 +80,7 @@ Vue.component('outliner-node', {
 				<span class="twisty" v-if="node.kind === 'group'" @click.stop="$set(node, 'open', !open)">{{ open ? '▾' : '▸' }}</span>
 				<span class="twisty" v-else></span>
 				<span class="node-icon" :class="'icon-' + icon"></span>
-				<input v-if="ui.modelRenaming === node.uuid" class="rename" type="text" :value="node.name" spellcheck="false" @click.stop @dblclick.stop @mousedown.stop
+				<input v-if="ui.modelRenaming === node.uuid" v-select-text class="rename" type="text" :value="node.name" spellcheck="false" @click.stop @dblclick.stop @mousedown.stop
 					@keydown.enter="$event.target.blur()" @keydown.esc="$event.target.value = node.name; $event.target.blur()" @blur="ui.modelRename(node.uuid, $event.target.value)">
 				<span v-else class="node-name">{{ node.name }}</span>
 				<span class="eye" :title="node.visible ? 'Ocultar' : 'Mostrar'" @click.stop="$emit('toggle-visibility', node)">{{ node.visible ? '●' : '○' }}</span>
