@@ -26,6 +26,7 @@ export const ACTIONS = [
 	{ id: 'paste', label: 'Colar keyframes no tempo atual', category: 'Editar', default: 'Ctrl+V' },
 	{ id: 'duplicate', label: 'Duplicar keyframes no tempo atual (sem keyframes selecionados: duplica a animação)', category: 'Editar', default: 'Ctrl+D' },
 	{ id: 'duplicate_animation', label: 'Duplicar a animação selecionada', category: 'Animação', default: '' },
+	{ id: 'duplicate_animation_mirror', label: 'Duplicar a animação espelhada (troca esquerda e direita)', category: 'Animação', default: 'Ctrl+Shift+D' },
 	{ id: 'copy_world_pose', label: 'Copiar pose absoluta (posição e rotação no mundo) dos bones', category: 'Editar', default: 'Ctrl+Shift+C' },
 	{ id: 'paste_world_pose', label: 'Colar pose absoluta no tempo atual', category: 'Editar', default: 'Ctrl+Shift+V' },
 	{ id: 'paste_world_pose_range', label: 'Colar pose absoluta em todos os quadros dos keyframes selecionados', category: 'Editar', default: 'Ctrl+Alt+V' },

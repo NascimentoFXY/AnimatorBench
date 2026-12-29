@@ -12,6 +12,7 @@ const vp = () => ctx && ctx.viewport();
 
 const docs = new WeakMap(); // JSON do modelo -> ModelDoc só de leitura
 const states = new WeakMap(); // projeto -> { next, map: revisão -> JSON }, para desfazer e refazer
+let rowDrag = null; // encerra o arrasto em andamento na hierarquia
 let drag = null; // arraste em andamento { source, ids, doc, start, quat }
 const docOf = (source) => { if (!docs.has(source)) docs.set(source, new ModelDoc(source)); return docs.get(source); };
 const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
@@ -532,33 +533,89 @@ export const modelingMethods = {
 	},
 
 	// ---------------- Arrastar na hierarquia ----------------
+	// Arrasto próprio, não o nativo: durante o nativo a página não recebe a roda do mouse e a lista não rolaria
 	modelDragRow(node, e) {
-		if (!this.modeling) return;
-		this.modelDrag = this.selection.includes(node.uuid) ? this.modelIds() : [node.uuid];
-		e.dataTransfer.effectAllowed = 'copyMove';
-		e.dataTransfer.setData('text/plain', node.name);
+		if (!this.modeling || rowDrag || e.target.closest('input, .twisty, .eye')) return;
+		const box = e.currentTarget.closest('.scroll'), x0 = e.clientX, y0 = e.clientY, EDGE = 28;
+		let x = x0, y = y0, inside = false, frame = 0, last = 0, label = null;
+		const over = () => {
+			const b = box.getBoundingClientRect();
+			inside = x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+			const el = inside && document.elementFromPoint(x, y), row = el && el.closest('.outliner-row');
+			if (!row) { this.modelDrop = null; return; }
+			const id = row.dataset.uuid, r = row.getBoundingClientRect(), k = (y - r.top) / r.height;
+			const where = docOf(this.project.source).isGroup(id) ? (k < 0.25 ? 'before' : k > 0.75 ? 'after' : 'inside') : k < 0.5 ? 'before' : 'after';
+			if (!this.modelDrop || this.modelDrop.id !== id || this.modelDrop.where !== where) this.modelDrop = { id, where };
+		};
+		// Perto da borda de cima ou de baixo a lista rola sozinha, mais rápido quanto mais longe
+		const roll = (now) => {
+			frame = requestAnimationFrame(roll);
+			const b = box.getBoundingClientRect(), dt = Math.min(0.05, (now - last) / 1000);
+			last = now;
+			if (x < b.left - 40 || x > b.right + 40) return;
+			const d = y < b.top + EDGE ? y - b.top - EDGE : y > b.bottom - EDGE ? y - b.bottom + EDGE : 0;
+			if (d) box.scrollTop += Math.sign(d) * Math.max(1, Math.min(900, Math.abs(d) * 14) * dt);
+		};
+		const begin = () => {
+			this.modelDrag = this.selection.includes(node.uuid) ? this.modelIds() : [node.uuid];
+			document.body.classList.add('model-dragging');
+			label = document.createElement('div');
+			label.className = 'model-drag-label';
+			document.body.appendChild(label);
+			last = performance.now();
+			frame = requestAnimationFrame(roll);
+		};
+		const move = (ev) => {
+			if (!(ev.buttons & 1) || (label && !this.modelDrag)) { stop(); return; } // soltou fora da janela, ou saiu do modo
+			x = ev.clientX; y = ev.clientY;
+			if (!label) { if (Math.hypot(x - x0, y - y0) < 5) return; begin(); }
+			label.textContent = (ev.altKey ? '+ ' : '') + this.modelNames(this.modelDrag);
+			label.style.left = x + 14 + 'px';
+			label.style.top = y + 10 + 'px';
+			over();
+		};
+		const up = (ev) => {
+			if (ev.button !== 0) return;
+			const ids = label && this.modelDrag;
+			if (ids) {
+				x = ev.clientX; y = ev.clientY;
+				over();
+				// O clique que vem depois de soltar não pode trocar a seleção
+				const eat = (c) => { c.stopPropagation(); c.preventDefault(); };
+				window.addEventListener('click', eat, true);
+				setTimeout(() => window.removeEventListener('click', eat, true));
+			}
+			const drop = this.modelDrop, ok = ids && inside;
+			stop();
+			if (ok) this.modelDropRow(ids, drop, ev.altKey);
+		};
+		const key = (ev) => { if (label && ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); stop(); } };
+		const scrolled = () => { if (label) over(); };
+		const stop = rowDrag = () => {
+			rowDrag = null;
+			cancelAnimationFrame(frame);
+			if (label) label.remove();
+			document.body.classList.remove('model-dragging');
+			this.modelDrag = this.modelDrop = null;
+			window.removeEventListener('mousemove', move, true);
+			window.removeEventListener('mouseup', up, true);
+			window.removeEventListener('keydown', key, true);
+			window.removeEventListener('blur', stop);
+			box.removeEventListener('scroll', scrolled);
+		};
+		window.addEventListener('mousemove', move, true);
+		window.addEventListener('mouseup', up, true);
+		window.addEventListener('keydown', key, true);
+		window.addEventListener('blur', stop);
+		box.addEventListener('scroll', scrolled);
 	},
-	modelOverRow(node, e) {
-		if (!this.modelDrag) return;
-		e.preventDefault();
-		e.stopPropagation();
-		const r = e.currentTarget.getBoundingClientRect(), y = (e.clientY - r.top) / r.height;
-		const where = node.kind === 'group' ? (y < 0.25 ? 'before' : y > 0.75 ? 'after' : 'inside') : y < 0.5 ? 'before' : 'after';
-		if (!this.modelDrop || this.modelDrop.id !== node.uuid || this.modelDrop.where !== where) this.modelDrop = { id: node.uuid, where };
-		e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
-	},
-	// node null: solto no espaço vazio, vai para o fim da raiz
-	modelDropRow(node, e) {
-		const ids = this.modelDrag, drop = this.modelDrop;
-		if (!ids) return;
-		e.preventDefault();
-		e.stopPropagation();
-		this.modelDrag = this.modelDrop = null;
-		if (!node) { this.modelMoveTo(ids, null, null, e.altKey); return; }
-		const where = drop ? drop.where : 'inside', id = node.uuid;
-		if (ids.includes(id) && !e.altKey) return;
+	// drop null: solto no espaço vazio, vai para o fim da raiz
+	modelDropRow(ids, drop, copy) {
+		if (!drop) { this.modelMoveTo(ids, null, null, copy); return; }
+		const { id, where } = drop;
+		if (ids.includes(id) && !copy) return;
 		const doc = docOf(this.project.source), parent = where === 'inside' ? id : doc.parent.get(id), sib = doc.kids.get(parent);
-		this.modelMoveTo(ids, parent, where === 'inside' ? null : where === 'before' ? id : sib[sib.indexOf(id) + 1] || null, e.altKey);
+		this.modelMoveTo(ids, parent, where === 'inside' ? null : where === 'before' ? id : sib[sib.indexOf(id) + 1] || null, copy);
 	},
 
 	// ---------------- Atalhos e menu ----------------

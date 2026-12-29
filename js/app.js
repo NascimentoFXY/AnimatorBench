@@ -40,6 +40,12 @@ let modifierClipboard = null; // modificador copiado (Ctrl+C com o card focado),
 let keyframeClipboard = null; // keyframes copiados (Ctrl+C) // animação preparada (fora da reatividade do Vue)
 let parentGroupOf = new Map(); // uuid do elemento -> uuid do grupo pai
 let undoStack = [];
+// Espelhamento automático de tudo: como estavam os keyframes antes da edição atual (tirado no pushUndo)
+// { anim, keys: Map(bone -> keyframes), seen: Map(bone -> assinatura já espelhada), out: Map(outro lado -> assinatura gravada) }
+let mirrorBase = null;
+const mirrorKeys = (animator) => (animator ? animator.keyframes.filter(k => MIRROR_CHANNELS.includes(k.channel)) : []);
+const mirrorKeySig = (k) => JSON.stringify([k.channel, Math.round(k.time * 1e4), k.interpolation, k.dataPoints, k.bezier || null]);
+const mirrorSig = (keys) => keys.map(mirrorKeySig).sort().join('|');
 let redoStack = [];
 // Nomes dos passos (painel Histórico), paralelos às pilhas
 let undoLabels = [];
@@ -71,8 +77,7 @@ Vue.component('outliner-node', {
 	},
 	template: `
 		<li v-if="node.kind !== 'point' || ui.modeling">
-			<div class="outliner-row" :data-uuid="node.uuid" :draggable="ui.modeling && ui.modelRenaming !== node.uuid"
-				@dragstart="ui.modelDragRow(node, $event)" @dragover="ui.modelOverRow(node, $event)" @drop="ui.modelDropRow(node, $event)" @dragend="ui.modelDrag = ui.modelDrop = null"
+			<div class="outliner-row" :data-uuid="node.uuid" @mousedown.left="ui.modelDragRow(node, $event)"
 				@dblclick="ui.modeling && (ui.modelRenaming = node.uuid)" @contextmenu.prevent="ui.openOutlinerMenu(node.uuid, $event)"
 				:class="[dropClass, { selected: selected === node.uuid, 'multi-selected': selected !== node.uuid && selection && selection.includes(node.uuid), hidden: !node.visible }]"
 				:style="{ paddingLeft: (6 + depth * 14) + 'px' }"
@@ -279,6 +284,7 @@ new Vue({
 		space: settings.space || 'local',
 		autoMirror: settings.autoMirror !== false,
 		// Defasagem do espelhamento (como o "Phase Offset" do Blockbench): off, half (180°) ou custom (%)
+		mirrorAuto: ['all', 'after', 'before'].includes(settings.mirrorAuto) ? settings.mirrorAuto : 'off', // troca o outro lado a cada edição
 		mirrorPhaseMode: ['off', 'half', 'custom'].includes(settings.mirrorPhaseMode) ? settings.mirrorPhaseMode : 'off',
 		mirrorPhaseCustom: Number.isFinite(settings.mirrorPhaseCustom) ? settings.mirrorPhaseCustom : 25,
 		// Interpolação dos keyframes novos (o dropdown da barra da timeline muda isto quando nada está selecionado)
@@ -621,7 +627,7 @@ new Vue({
 					item('model_group', 'Agrupar em um bone', !!this.modelNode), item('model_ungroup', 'Desagrupar', !!this.modelNode && this.modelNode.kind === 'group'), item('duplicate', 'Duplicar', !!this.modelNode), item('model_rename', 'Renomear', !!this.modelNode), item('delete_keyframes', 'Excluir', !!this.modelNode), sep,
 					item('model_flip_x', 'Espelhar em X', !!this.modelNode), item('model_flip_y', 'Espelhar em Y', !!this.modelNode), item('model_flip_z', 'Espelhar em Z', !!this.modelNode),
 				] }] : [{ id: 'animation', label: 'Animação', items: [
-					item('new_animation', 'Nova animação', hasProject), item('duplicate_animation', 'Duplicar animação', !!this.animation), item('play', null, !!this.animation), sep,
+					item('new_animation', 'Nova animação', hasProject), item('duplicate_animation', 'Duplicar animação', !!this.animation), item('duplicate_animation_mirror', 'Duplicar animação espelhada', !!this.animation), item('play', null, !!this.animation), sep,
 					item('prev_frame'), item('next_frame'), item('prev_keyframe'), item('next_keyframe'), item('goto_start'), item('goto_end'), sep, item('flip_x', null, !!this.animation), item('flip_y', null, !!this.animation), item('flip_z', null, !!this.animation), sep,
 					item('cycle_interpolation', null, this.selectedKeyframes.length > 0),
 					item('reset_keyframes', null, !!this.selectedBone || this.selectedKeyframes.length > 0), item('reset_rotation', null, !!this.selectedBone), item('reset_position', null, !!this.selectedBone), item('reset_scale', null, !!this.selectedBone), sep,
@@ -713,8 +719,9 @@ new Vue({
 		rotationMode() { this.saveSettings(); this.refreshPose(); },
 		showHitboxes() { this.saveSettings(); this.syncHitboxes(); },
 		autoMirror() { this.saveSettings(); },
-		mirrorPhaseMode() { this.saveSettings(); },
-		mirrorPhaseCustom() { this.saveSettings(); },
+		mirrorAuto() { mirrorBase = null; this.saveSettings(); },
+		mirrorPhaseMode() { mirrorBase = null; this.saveSettings(); },
+		mirrorPhaseCustom() { mirrorBase = null; this.saveSettings(); },
 		defaultInterpolation() { this.saveSettings(); },
 		project() { this.layerAnims = []; if (this.modeling && !this.canModel) this.setModeling(false); },
 		selected() { this.syncHitboxes(); this.modelReveal(); },
@@ -924,6 +931,7 @@ new Vue({
 					else this.duplicateAnimation();
 				},
 				duplicate_animation: () => this.duplicateAnimation(),
+				duplicate_animation_mirror: () => this.duplicateAnimation(true),
 				copy_world_pose: () => this.copyWorldPose(),
 				paste_world_pose: () => this.pasteWorldPose(false),
 				paste_world_pose_range: () => this.pasteWorldPose(true),
@@ -1042,7 +1050,7 @@ new Vue({
 			try {
 				localStorage.setItem(SETTINGS_KEY, JSON.stringify({
 					rotationSnap: this.rotationSnap, positionSnap: this.positionSnap,
-					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, showGround: this.showGround, timelineLimit: this.timelineLimit, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance, modelSnap: this.modelSnap, modelKeep: this.modelKeep,
+					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorAuto: this.mirrorAuto, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, showGround: this.showGround, timelineLimit: this.timelineLimit, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance, modelSnap: this.modelSnap, modelKeep: this.modelKeep,
 					panelSizes: this.panelSizes, paletteRecent: this.paletteRecent, timelineView: this.timelineView,
 				}));
 			} catch (e) { /* ignora */ }
@@ -1788,23 +1796,86 @@ new Vue({
 			const info = await bridge.styleSkillInfo();
 			if (info && info.mtime) this.styleInfo = { path: info.path, mtime: info.mtime, animations: ((info.content || '').match(/\*\*(\d+) animações\*\*/) || [])[1], files: null };
 		},
-		duplicateAnimation() {
+		// mirrored: a cópia troca esquerda e direita (keyframes, modificadores e alvos)
+		duplicateAnimation(mirrored = false) {
 			if (!this.project || !this.animation) { this.flash('Selecione uma animação para duplicar.'); return; }
-			this.pushUndo('Duplicar animação');
+			this.pushUndo(mirrored ? 'Duplicar animação espelhada' : 'Duplicar animação');
+			this.skipMirror();
 			const src = this.animation;
 			const copy = JSON.parse(JSON.stringify(src));
 			copy.uuid = uuid();
 			for (const a of copy.animators || []) for (const k of a.keyframes || []) k.uuid = uuid();
 			for (const m of copy.markers || []) if (m.id) m.id = uuid();
 			const names = new Set(this.project.animations.map(a => a.name));
-			const base = src.name.replace(/_copy\d*$/, '') + '_copy';
+			const alone = mirrored ? this.mirrorAnimation(copy) : [];
+			let base = src.name.replace(mirrored ? /_mirror\d*$/ : /_copy\d*$/, '') + (mirrored ? '_mirror' : '_copy');
+			// move_left espelhada é move_right, se o nome estiver livre
+			const cut = src.name.lastIndexOf('.') + 1, last = src.name.slice(cut);
+			if (mirrored && (last.match(/left|right/gi) || []).length === 1) {
+				const other = src.name.slice(0, cut) + this.mirrorName(last);
+				if (!names.has(other)) base = other;
+			}
 			let name = base;
 			for (let i = 2; names.has(name); i++) name = base + i;
 			copy.name = name;
 			const at = this.project.animations.indexOf(src) + 1;
 			this.project.animations.splice(at, 0, copy);
 			this.selectAnimation(at);
-			this.flash('"' + src.name + '" duplicada como "' + name + '".', 'info');
+			this.flash('"' + src.name + '" duplicada' + (mirrored ? ' e espelhada' : '') + ' como "' + name + '".' +
+				(alone.length ? ' Sem par do outro lado, espelhados neles mesmos: ' + alone.slice(0, 4).join(', ') + (alone.length > 4 ? ' e mais ' + (alone.length - 4) : '') + '.' : ''), 'info');
+		},
+		// Espelha a animação inteira (anim é alterada): o que era de um lado passa para o outro e os bones do
+		// centro viram no próprio lugar. Devolve os nomes left/right que não têm par no modelo.
+		mirrorAnimation(anim) {
+			const bones = this.boneList.filter(b => !b.locator).map(b => b.uuid), alone = new Set();
+			const pairs = new Map();
+			for (const id of bones) { const other = this.mirrorBoneOf(id); if (other && this.mirrorBoneOf(other) === id) pairs.set(id, other); }
+			const swap = (id) => pairs.get(id) || id;
+			const neg = (o, keys) => { for (const k of keys) if (o[k] !== undefined) o[k] = negateValue(o[k]); };
+			const flipDir = (v) => ({ left: 'right', right: 'left' })[v] || v;
+			const flipText = (v) => (v && this.mirrorName(v)) || v;
+			// Modificadores: o da esquerda vai para o bone da direita. Se lá já existe um do mesmo tipo, os dois
+			// trocam de identidade (o alvo do pé direito continua sendo o do pé direito)
+			const mods = anim.modifiers || [], ids = new Map(), was = JSON.parse(JSON.stringify(mods));
+			const nth = (m) => was.filter(x => x.type === m.type && x.bone === m.bone).findIndex(x => x.uuid === m.uuid);
+			mods.forEach((m, i) => {
+				const src = was[i], other = pairs.has(src.bone) ? was.filter(x => x.type === src.type && x.bone === pairs.get(src.bone))[nth(src)] : null;
+				m.bone = swap(src.bone);
+				if (m.chainRoot) m.chainRoot = swap(m.chainRoot);
+				if (m.parent) m.parent = swap(m.parent);
+				for (const [id, label] of [['uuid', 'name'], ['target', 'targetName'], ['poleTarget', 'poleName']]) {
+					if (!src[id]) continue;
+					const both = other && other[id];
+					if (both) { ids.set(src[id], other[id]); m[id] = other[id]; }
+					m[label] = both ? other[label] : flipText(src[label]);
+				}
+				for (const k of ['targetPosition', 'polePosition']) if (m[k]) m[k] = [negateValue(m[k][0]), m[k][1], m[k][2]];
+				if (m.type === 'ik') { neg(m, ['poleAngle', 'offsetX']); m.pole = flipDir(m.pole); }
+				if (m.type === 'lookat') { neg(m, ['angle']); m.axis = flipDir(m.axis); }
+				if (m.type === 'noise') neg(m, ['ampY', 'ampZ']);
+				if (m.type === 'limitrot') for (const a of ['Y', 'Z']) { const lo = m['min' + a]; m['min' + a] = negateValue(m['max' + a]); m['max' + a] = negateValue(lo); }
+			});
+			const typeOf = new Map(was.map(m => [m.uuid, m.type]));
+			const NEG_PARAMS = { ik: ['poleAngle', 'offsetX'], lookat: ['angle'], noise: ['ampY', 'ampZ'], limitrot: ['minY', 'maxY', 'minZ', 'maxZ'] };
+			for (const a of anim.animators || []) {
+				const type = typeOf.get(a.target);
+				if (!type && !pairs.has(a.target) && bones.includes(a.target) && a.keyframes.length && this.mirrorName(this.boneNames[a.target])) alone.add(this.boneNames[a.target]);
+				for (const k of a.keyframes || []) {
+					let axes = k.channel === 'rotation' || k.channel === 'adjust' ? [1, 2] : k.channel === 'position' ? [0] : [];
+					if (type) {
+						const param = k.channel.replace(/^param:/, '');
+						axes = (NEG_PARAMS[type] || []).includes(param) ? [0, 1, 2] : [];
+						if (type === 'limitrot' && axes.length) k.channel = 'param:' + (param.startsWith('min') ? 'max' : 'min') + param.slice(3);
+					}
+					for (const i of axes) {
+						for (const p of k.dataPoints || []) neg(p, ['xyz'[i]]);
+						if (k.bezier) for (const h of ['lv', 'rv']) if (k.bezier[h] && k.bezier[h][i] !== undefined) k.bezier[h][i] = negateValue(k.bezier[h][i]);
+					}
+				}
+				a.target = ids.get(a.target) || swap(a.target);
+				if (a.name !== undefined && this.boneNames[a.target]) a.name = this.boneNames[a.target];
+			}
+			return [...alone];
 		},
 		deleteAnimation() {
 			if (!this.animation) return;
@@ -2114,6 +2185,7 @@ new Vue({
 			this.project.modifiers = list;
 		},
 		refreshPose() {
+			this.syncMirror();
 			this.bindModifiers();
 			prepared = this.animation ? prepareAnimation(this.animation, this.project.invertAnimationAxes) : null;
 			if (prepared) prepared.rotationMode = this.rotationMode;
@@ -2523,6 +2595,7 @@ new Vue({
 			// vão espelhados para o outro lado, cujos keyframes do trecho são substituídos (os de antes ficam).
 			this.playing = false;
 			this.pushUndo('Espelhar alvo de ' + (this.boneNames[mod.bone] || ''));
+			this.skipMirror();
 			this.ensureAnimation();
 			const from = allKeys ? 0 : this.snapTime(this.time);
 			if (!allKeys) this.time = from;
@@ -2566,7 +2639,7 @@ new Vue({
 		// edits: [{ bone, kf }] editados nesta operação. Os bones do outro lado recebem a cópia espelhada,
 		// exceto quando também foram editados diretamente.
 		applyMirror(edits) {
-			if (!this.autoMirror || !this.animation) return [];
+			if (!this.autoMirror || !this.animation || mirrorBase) return []; // mirrorBase: syncMirror troca o outro lado inteiro
 			const edited = new Set(edits.map(e => e.bone));
 			const created = [];
 			for (const { bone, kf } of edits) {
@@ -2682,60 +2755,14 @@ new Vue({
 				this.flash(sel.some(b => this.mirrorPartner(b)) ? 'Selecione só um dos lados (o que já está animado).' : 'Selecione um bone com par left/right (ex.: leg_left).');
 				return;
 			}
-			const from = Math.min(this.snapTime(this.time), L);
+			const from = Math.min(this.snapTime(this.time), L), off = this.mirrorOffset(L);
 			if ((range === 'after' && from < eps) || (range === 'before' && from > L - eps)) range = 'all';
-			const fps = anim.snapping || 24;
-			const off = Math.round(this.mirrorPhase() * L * fps) / fps % L;
-			const wrap = (t) => { const x = ((t + off) % L + L) % L; return Math.abs(x - L) < eps ? 0 : x; };
-			const at = (kf, time) => { const c = JSON.parse(JSON.stringify(kf)); c.time = time; return c; };
-			const outside = (t) => range === 'after' ? t < from - eps : range === 'before' ? t > from + eps : false;
-			const isText = (kf) => kf.dataPoints.some(p => isMolangText(p.x) || isMolangText(p.y) || isMolangText(p.z));
-			const plans = [];
-			let animated = false, skipped = 0;
-			for (const src of sources) {
-				const other = this.mirrorPartner(src);
-				const srcAnimator = this.getAnimator(src, false), dstAnimator = this.getAnimator(other, false);
-				if (!srcAnimator || !srcAnimator.keyframes.some(k => MIRROR_CHANNELS.includes(k.channel))) continue;
-				animated = true;
-				for (const channel of MIRROR_CHANNELS) {
-					const own = (a) => (a ? a.keyframes.filter(k => k.channel === channel && k.dataPoints.length) : []).sort((p, q) => p.time - q.time);
-					const kfs = own(srcAnimator), old = own(dstAnimator);
-					if (!kfs.length && !old.length) continue;
-					// Molang depende do tempo da animação: não dá para atrasar a expressão
-					if (off > 0 && kfs.some(isText)) { skipped++; continue; }
-					const rest = channel === 'scale' ? [1, 1, 1] : [0, 0, 0];
-					const curve = (list, t) => curveKeyframe(anim, list, channel, t, rest);
-					let keys = [];
-					if (!off) keys = kfs.map(k => at(k, k.time));
-					else if (kfs.length) {
-						const start = kfs.some(k => k.time < eps);
-						for (const k of kfs) {
-							if (k.time > L + eps || (start && k.time > L - eps)) continue; // o fim do ciclo é o mesmo que o início
-							keys.push(at(k, wrap(k.time)));
-						}
-						// Pontas do ciclo: valor da curva original no ponto que caiu no início/fim
-						const seam = curve(kfs, L - off);
-						if (!keys.some(k => k.time < eps)) keys.push(at(seam, 0));
-						keys.push(at(seam, L));
-					}
-					keys = keys.filter(k => !outside(k.time));
-					if (range !== 'all' && !keys.some(k => Math.abs(k.time - from) < eps)) keys.push(at(curve(kfs, ((from - off) % L + L) % L), from));
-					for (const k of keys) {
-						k.uuid = uuid();
-						k.time = round(k.time);
-						k.dataPoints = k.dataPoints.map(p => { const [x, y, z] = this.mirrorPoint(src, other, channel, [p.x, p.y, p.z]); return { ...p, x, y, z }; });
-						if (k.bezier) { k.bezier.lv = this.mirrorValues(channel, k.bezier.lv); k.bezier.rv = this.mirrorValues(channel, k.bezier.rv); }
-					}
-					const kept = old.filter(k => outside(k.time));
-					// Sem keyframe do lado que fica: prende a ponta, senão o valor do ponteiro valeria ali também
-					if (range !== 'all' && !kept.length) { const edge = range === 'after' ? 0 : L; const k = at(curve(old, edge), edge); k.uuid = uuid(); kept.push(k); }
-					plans.push({ other, channel, keys, kept });
-				}
-			}
+			const { plans, animated, skipped } = this.mirrorPlans(sources, range, from);
 			const molang = skipped ? ' ' + skipped + ' canal(is) com Molang ficaram de fora: não dá para atrasar uma expressão (use Defasagem Off).' : '';
 			if (!plans.length) { this.flash(animated && skipped ? 'Nada foi trocado.' + molang : 'Os bones selecionados não têm keyframes para espelhar.'); return; }
 			this.playing = false;
 			this.pushUndo('Substituir outro lado' + ({ after: ' (daqui para frente)', before: ' (daqui para trás)' }[range] || ''));
+			this.skipMirror();
 			for (const p of plans) {
 				const dst = this.getAnimator(p.other, true);
 				dst.keyframes = dst.keyframes.filter(k => k.channel !== p.channel).concat(p.kept, p.keys);
@@ -2752,6 +2779,135 @@ new Vue({
 			});
 			const where = range === 'after' ? ' de ' + this.formatTime(from) + ' até o fim' : range === 'before' ? ' do início até ' + this.formatTime(from) : ' na animação inteira';
 			this.flash('Outro lado substituído' + where + ': ' + this.selectedKeyframes.length + ' keyframe(s)' + (off ? ', defasagem de ' + this.formatTime(off) : '') + '.' + (open ? ' O começo e o fim do outro lado ficaram diferentes: o loop não emenda.' : '') + molang, 'info');
+		},
+		// Defasagem do menu em segundos, em quadros inteiros
+		mirrorOffset(L) {
+			const fps = this.animation.snapping || 24;
+			return Math.round(this.mirrorPhase() * L * fps) / fps % L;
+		},
+		// Keyframes que o outro lado de cada bone vai ter, por canal: keys (espelho, no trecho) e kept (os de fora).
+		// old0: keyframes do outro lado antes da edição (espelhamento automático); sem ele, os atuais
+		mirrorPlans(sources, range, from, old0 = null) {
+			const anim = this.animation, eps = 1e-4, L = anim.length || 0, fps = anim.snapping || 24, off = this.mirrorOffset(L);
+			const wrap = (t) => { const x = ((t + off) % L + L) % L; return Math.abs(x - L) < eps ? 0 : x; };
+			const at = (kf, time) => { const c = JSON.parse(JSON.stringify(kf)); c.time = time; return c; };
+			const outside = (t) => range === 'after' ? t < from - eps : range === 'before' ? t > from + eps : false;
+			const isText = (kf) => kf.dataPoints.some(p => isMolangText(p.x) || isMolangText(p.y) || isMolangText(p.z));
+			const plans = [];
+			let animated = false, skipped = 0;
+			for (const src of sources) {
+				const other = this.mirrorPartner(src);
+				const srcKeys = mirrorKeys(this.getAnimator(src, false)), dstKeys = old0 || mirrorKeys(this.getAnimator(other, false));
+				if (!srcKeys.length && !old0) continue;
+				animated = true;
+				for (const channel of MIRROR_CHANNELS) {
+					const own = (list) => list.filter(k => k.channel === channel && k.dataPoints.length).sort((p, q) => p.time - q.time);
+					const kfs = own(srcKeys), old = own(dstKeys);
+					if (!kfs.length && !old.length) continue;
+					// Molang depende do tempo da animação: não dá para atrasar a expressão
+					if (off > 0 && kfs.some(isText)) { skipped++; continue; }
+					const rest = channel === 'scale' ? [1, 1, 1] : [0, 0, 0];
+					const curve = (list, t) => curveKeyframe(anim, list, channel, t, rest);
+					let keys = [], edge = null;
+					if (!off) keys = kfs.map(k => at(k, k.time));
+					else if (kfs.length) {
+						const start = kfs.some(k => k.time < eps);
+						for (const k of kfs) {
+							if (k.time > L + eps || (start && k.time > L - eps)) continue; // o fim do ciclo é o mesmo que o início
+							keys.push(at(k, wrap(k.time)));
+						}
+						// Pontas do ciclo: valor da curva original no ponto que caiu no início/fim
+						const seam = curve(kfs, L - off);
+						if (!keys.some(k => k.time < eps)) keys.push(at(seam, 0));
+						keys.push(at(seam, L));
+					}
+					keys = keys.filter(k => !outside(k.time));
+					if (range !== 'all' && !keys.some(k => Math.abs(k.time - from) < eps)) keys.push(edge = at(curve(kfs, ((from - off) % L + L) % L), from));
+					for (const k of keys) {
+						k.uuid = uuid();
+						k.time = round(k.time);
+						k.dataPoints = k.dataPoints.map(p => { const [x, y, z] = this.mirrorPoint(src, other, channel, [p.x, p.y, p.z]); return { ...p, x, y, z }; });
+						if (k.bezier) { k.bezier.lv = this.mirrorValues(channel, k.bezier.lv); k.bezier.rv = this.mirrorValues(channel, k.bezier.rv); }
+					}
+					const kept = old.filter(k => outside(k.time));
+					// Sem keyframe do lado que fica: prende a ponta, senão o valor do ponteiro valeria ali também
+					if (range !== 'all' && !kept.length) { const end = range === 'after' ? 0 : L; const k = at(curve(old, end), end); k.uuid = uuid(); kept.push(k); }
+					// Automático: a cada edição o ponteiro deixaria um keyframe; só fica o que muda a curva
+					if (old0 && edge) {
+						const samples = (list) => {
+							const ch = list.length ? prepareAnimation({ ...anim, animators: [{ target: '', keyframes: list }] }).tracks[0].channels[channel] : null;
+							return Array.from({ length: Math.round(L * fps) + 1 }, (_, f) => (ch ? sampleChannel(ch, f / fps) : rest));
+						};
+						const without = keys.filter(k => k !== edge), a = samples([...kept, ...keys]), b = samples([...kept, ...without]);
+						if (a.every((v, f) => v.every((x, n) => Math.abs(x - b[f][n]) < 0.01))) keys = without;
+					}
+					plans.push({ other, channel, keys, kept });
+				}
+			}
+			return { plans, animated, skipped };
+		},
+		// Checkboxes do menu: a cada edição de um lado, o outro é trocado pelo espelho (todo, ou dali em diante)
+		setMirrorAuto(mode, on) {
+			this.mirrorAuto = on ? mode : 'off';
+			if (on) this.autoMirror = true;
+		},
+		// Começo de uma edição (pushUndo): guarda os keyframes para saber depois o que mudou
+		markMirror() {
+			mirrorBase = null;
+			if (!this.autoMirror || this.mirrorAuto === 'off' || this.modeling || (this.animation && !(this.animation.length > 0))) return;
+			const keys = new Map();
+			if (this.animation) for (const a of this.animation.animators) { const list = mirrorKeys(a); if (list.length) keys.set(a.target, JSON.parse(JSON.stringify(list))); }
+			mirrorBase = { anim: this.animation ? this.animation.uuid : null, keys, seen: new Map(), out: new Map() };
+		},
+		// Operações que já cuidam dos dois lados, ou que não são edição de keyframes (bake)
+		skipMirror() { mirrorBase = null; },
+		// Chamado a cada mudança da pose. Parte sempre de como o outro lado era no começo da edição: arrastar não acumula keyframes
+		syncMirror() {
+			const base = mirrorBase, anim = this.animation;
+			if (!base || !anim || base.anim !== anim.uuid || !(anim.length > 0) || !this.autoMirror) return;
+			const now = new Map(anim.animators.map(a => [a.target, mirrorKeys(a)]));
+			const was = (id) => base.keys.get(id) || [], cur = (id) => now.get(id) || [];
+			const edited = (id) => mirrorSig(cur(id)) !== (base.out.has(id) ? base.out.get(id) : mirrorSig(was(id)));
+			for (const src of new Set([...now.keys(), ...base.keys.keys()])) {
+				if (base.out.has(src)) continue; // já é o lado que recebe
+				const sig = mirrorSig(cur(src));
+				if (sig === (base.seen.has(src) ? base.seen.get(src) : mirrorSig(was(src)))) continue;
+				const other = this.mirrorPartner(src);
+				if (!other || edited(other)) continue; // sem par, ou os dois lados foram editados
+				base.seen.set(src, sig);
+				const old = was(other), dst = this.getAnimator(other, true);
+				const rest = dst.keyframes.filter(k => !MIRROR_CHANNELS.includes(k.channel));
+				let made = JSON.parse(JSON.stringify(old));
+				const a = new Set(was(src).map(mirrorKeySig)), b = new Set(cur(src).map(mirrorKeySig));
+				const changed = [...was(src).filter(k => !b.has(mirrorKeySig(k))), ...cur(src).filter(k => !a.has(mirrorKeySig(k)))];
+				if (changed.length) {
+					const { range, from } = this.mirrorSpan(changed, cur(src));
+					const { plans, skipped } = this.mirrorPlans([src], range, from, old);
+					for (const p of plans) made = made.filter(k => k.channel !== p.channel).concat(JSON.parse(JSON.stringify(p.kept)), p.keys);
+					if (skipped && !base.warned) { base.warned = true; this.flash('Canal com Molang não foi espelhado: não dá para atrasar uma expressão (use Defasagem Off).'); }
+				}
+				// Mesmo keyframe, mesmo uuid: a timeline não recria tudo a cada passo do arraste
+				const ids = new Map([...old, ...mirrorKeys(dst)].map(k => [k.channel + Math.round(k.time * 1e4), k.uuid]));
+				for (const k of made) { const at = k.channel + Math.round(k.time * 1e4); k.uuid = ids.get(at) || k.uuid; ids.delete(at); }
+				dst.keyframes = rest.concat(made);
+				base.out.set(other, mirrorSig(made));
+				if (made.length) this.ensureTimelineBone(other);
+			}
+		},
+		// Trecho trocado: do ponteiro até o fim (ou o início). Se a edição foi num keyframe fora dele, o trecho
+		// cresce até o keyframe vizinho, para ela também passar para o outro lado
+		mirrorSpan(changed, keys) {
+			const L = this.animation.length, eps = 1e-4, off = this.mirrorOffset(L), after = this.mirrorAuto === 'after';
+			const wrap = (t) => { const x = off ? ((t + off) % L + L) % L : Math.min(t, L); return off && Math.abs(x - L) < eps ? 0 : x; };
+			let from = Math.min(this.snapTime(this.time), L);
+			if (this.mirrorAuto === 'all') return { range: 'all', from };
+			for (const k of changed) {
+				const t = wrap(k.time), times = keys.filter(x => x.channel === k.channel).map(x => wrap(x.time));
+				if (after ? t > from + eps : t < from - eps) continue;
+				if (Math.abs(t - from) < eps && times.some(x => Math.abs(x - t) < eps)) continue;
+				from = after ? Math.max(0, ...times.filter(x => x < t - eps)) : Math.min(L, ...times.filter(x => x > t + eps));
+			}
+			return { range: (after ? from < eps : from > L - eps) ? 'all' : this.mirrorAuto, from };
 		},
 		// Ponto espelhado que aceita Molang: a expressão entra com o sinal trocado (e o repouso do alvo de IK somado)
 		mirrorPoint(src, dst, channel, v) {
@@ -2962,7 +3118,9 @@ new Vue({
 			this.flash('Pose absoluta colada em ' + names + (times.length > 1 ? ' (' + times.length + ' quadros)' : '') + (worst > 0.05 ? '. Atenção: um modificador impede o encaixe exato (diferença de ' + worst.toFixed(2) + ' px).' : '.'), worst > 0.05 ? undefined : 'info');
 		},
 		ensureAnimation() {
-			if (!this.animation) this.createAnimation(false);
+			if (this.animation) return;
+			this.createAnimation(false);
+			if (mirrorBase && this.animation) mirrorBase.anim = this.animation.uuid;
 		},
 		// Coluna de keyframes no tempo atual em todos os bones visíveis da timeline: grava os canais que
 		// cada um já mostra (bone ainda sem keyframes: posição, rotação e escala)
@@ -3171,6 +3329,7 @@ new Vue({
 			const tolerance = 1; // graus
 			const onlySelected = this.selectedKeyframes.length > 1 ? new Set(this.selectedKeyframes) : null;
 			this.pushUndo();
+			this.skipMirror();
 			let inserted = 0;
 			for (const animator of this.animation.animators) {
 				const obj = viewport.objectsByUuid.get(animator.target);
@@ -3672,6 +3831,7 @@ new Vue({
 			if (!this.animation) { this.flash('Selecione uma animação para cozinhar.'); return; }
 			this.playing = false;
 			this.pushUndo();
+			this.skipMirror();
 			this.layersOff = true;
 			this.refreshPose();
 			let result;
@@ -4414,6 +4574,7 @@ new Vue({
 			// Remove duplicatas (mesmo canal e tempo): o keyframe arrastado prevalece
 			if (dragStartTimes) {
 				for (const animator of this.animation.animators) {
+					if (mirrorBase && mirrorBase.out.has(animator.target)) continue; // refeito pelo espelho, em refreshPose
 					const moved = animator.keyframes.filter(k => dragStartTimes.has(k));
 					animator.keyframes = animator.keyframes.filter(k => dragStartTimes.has(k) ||
 						!moved.some(m => m.channel === k.channel && Math.abs(m.time - k.time) < 1e-4));
@@ -4440,7 +4601,7 @@ new Vue({
 			for (const { kf, animator } of list) {
 				animator.keyframes.splice(animator.keyframes.indexOf(kf), 1);
 				// Remove também o keyframe espelhado (mesmo canal e tempo) do bone do outro lado
-				const other = this.autoMirror && this.mirrorBoneOf(animator.target);
+				const other = this.autoMirror && !mirrorBase && this.mirrorBoneOf(animator.target);
 				if (other && !deleted.has(other)) {
 					const oa = this.getAnimator(other, false);
 					const i = oa ? oa.keyframes.findIndex(k => k.channel === kf.channel && Math.abs(k.time - kf.time) < 1e-4) : -1;
@@ -4554,8 +4715,10 @@ new Vue({
 			redoStack = [];
 			redoLabels = [];
 			this.updateUndoState();
+			this.markMirror();
 		},
 		restore(state) {
+			mirrorBase = null;
 			const data = JSON.parse(state);
 			this.project.animations = data.animations;
 			// Modelo: por revisão no histórico; inteiro na recuperação e na recarga ao vivo
@@ -4603,7 +4766,6 @@ new Vue({
 		// ---------------- Arrastar e soltar ----------------
 		onDragOver(e) {
 			e.preventDefault();
-			if (this.modelDrag) return; // arrastando na hierarquia do modo Modelar
 			this.dragging = true;
 		},
 		onDragLeave(e) {

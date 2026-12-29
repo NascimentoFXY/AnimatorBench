@@ -103,14 +103,12 @@
 				</div>
 				<label class="pop-row" v-if="mirrorPhaseMode === 'custom'"><span>Atraso (%)</span><input type="number" class="num" min="0" max="99" step="1" v-model.number="mirrorPhaseCustom"></label>
 				<div class="pop-sep"></div>
-				<div class="pop-row column">
-					<span title="Os keyframes dos bones selecionados vão espelhados (com a defasagem acima) no lugar dos keyframes do outro lado">Substituir os keyframes do outro lado</span>
-					<span class="seg-toggle mirror-range">
-						<button class="tool small" :disabled="!selection.length || !animation" @click="mirrorReplace('before'); mirrorMenuOpen = false" title="Troca do início até o ponteiro; o que vem depois fica como está">◂ Daqui para trás</button>
-						<button class="tool small" :disabled="!selection.length || !animation" @click="mirrorReplace('all'); mirrorMenuOpen = false" :title="'Troca a animação inteira (' + combo('mirror_offset') + ')'">Todos</button>
-						<button class="tool small" :disabled="!selection.length || !animation" @click="mirrorReplace('after'); mirrorMenuOpen = false" title="Troca do ponteiro até o fim; o que vem antes fica como está">Daqui para frente ▸</button>
-					</span>
-					<small class="hint">{{ selection.length ? 'Ponteiro em ' + formatTime(time) + '. Deixe selecionado só o lado já animado.' : 'Selecione os bones do lado já animado.' }}</small>
+				<div class="pop-row column mirror-auto">
+					<span title="A cada edição de keyframe, o outro lado é trocado pelo espelho deste, com a defasagem acima">Ao editar, substituir o outro lado</span>
+					<label title="Troca a animação inteira do outro lado"><input type="checkbox" :checked="autoMirror && mirrorAuto === 'all'" @change="setMirrorAuto('all', $event.target.checked)"> Todos os keyframes</label>
+					<label title="Troca do ponteiro até o fim; o que vem antes fica como está"><input type="checkbox" :checked="autoMirror && mirrorAuto === 'after'" @change="setMirrorAuto('after', $event.target.checked)"> Daqui para frente ▸</label>
+					<label title="Troca do início até o ponteiro; o que vem depois fica como está"><input type="checkbox" :checked="autoMirror && mirrorAuto === 'before'" @change="setMirrorAuto('before', $event.target.checked)"> ◂ Daqui para trás</label>
+					<small class="hint">{{ !autoMirror || mirrorAuto === 'off' ? 'Desligado: só o keyframe editado é espelhado.' : 'Vale para criar, mover, apagar, colar e mudar valores ou curvas. ' + (mirrorAuto === 'all' ? '' : '“Daqui” é o ponteiro. ') }}Para trocar uma vez só: {{ combo('mirror_offset') || 'menu Animação' }}.</small>
 				</div>
 			</div>
 		</div>
@@ -160,7 +158,7 @@
 					<button class="tool small" @click="modelAdd('cube')" :title="'Novo cubo dentro do bone selecionado (' + combo('model_add_cube') + ')'">+ Cubo</button>
 					<label title="Ao arrastar para outro bone, compensa a posição e a rotação para nada sair do lugar. Desligado: mantém os números, como no Blockbench"><input type="checkbox" v-model="modelKeep"> Manter no lugar</label>
 				</div>
-				<div class="scroll" @dragover="modelDrag && ($event.preventDefault(), $event.stopPropagation(), modelDrop = null)" @drop="modelDropRow(null, $event)">
+				<div class="scroll">
 					<ul class="outliner" v-if="project && project.outliner.length">
 						<outliner-node v-for="node in project.outliner" :key="node.uuid" :node="node" :depth="0"
 							:selected="selected" :selection="selection" @select="selectNode" @toggle-visibility="toggleVisibility"></outliner-node>
@@ -390,6 +388,7 @@
 						<span class="actions" v-if="project">
 							<button class="mini" @click="askNewAnimation()" title="Nova animação">+</button>
 							<button class="mini" @click="duplicateAnimation()" :disabled="!animation" title="Duplicar animação (Ctrl+D sem keyframes selecionados)">⧉</button>
+							<button class="mini" @click="duplicateAnimation(true)" :disabled="!animation" :title="'Duplicar espelhada: a cópia troca esquerda e direita (' + (combo('duplicate_animation_mirror') || 'sem atalho') + ')'">⇄</button>
 							<button class="mini" @click="deleteAnimation" :disabled="!animation" title="Excluir animação">−</button>
 						</span>
 					</h3>

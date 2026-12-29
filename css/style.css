@@ -562,8 +562,7 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 .mirror-pop .pop-row.column { flex-direction: column; align-items: stretch; }
 .mirror-pop .pop-row input[type=checkbox] { width: 18px; height: 18px; }
 .mirror-pop .pop-row input.num { width: 64px; }
-.mirror-pop .mirror-range { display: flex; }
-.mirror-pop .mirror-range .tool { flex: 1 1 auto; padding: 0 6px; white-space: nowrap; }
+.mirror-pop .mirror-auto label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .mirror-pop .hint { color: var(--text-dim); font-size: 11px; }
 .mirror-pop .pop-sep { height: 1px; background: var(--border); }
 /* Tocar junto (lista de animações) */
@@ -872,7 +871,9 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 
 /* ---------- Modo Modelar ---------- */
 .mode-switch { display: flex; gap: 2px; margin-right: 8px; }
-.outliner-row { position: relative; }
+.outliner-row { position: relative; user-select: none; }
+.model-dragging, .model-dragging * { cursor: grabbing !important; user-select: none; }
+.model-drag-label { position: fixed; z-index: 1000; pointer-events: none; max-width: 220px; padding: 2px 8px; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--accent); color: #fff; font-size: 12px; }
 .outliner-row.drop-inside { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--accent-dim); }
 .outliner-row.drop-before::before, .outliner-row.drop-after::before { content: ''; position: absolute; left: 0; right: 0; height: 2px; background: var(--accent); pointer-events: none; }
 .outliner-row.drop-before::before { top: 0; }

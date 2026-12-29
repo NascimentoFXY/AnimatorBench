@@ -655,6 +655,7 @@ export const toolMethods = {
 		for (const a of this.animation.animators) if (chain.has(a.target)) for (const k of a.keyframes) if (k.channel === 'rotation' || k.channel === 'position') times.add(round(k.time));
 		this.playing = false;
 		this.pushUndo('FK → IK');
+		this.skipMirror();
 		const was = mod.enabled;
 		mod.enabled = false;
 		v.syncLocators();
@@ -1241,6 +1242,7 @@ Object.assign(toolMethods, {
 		if (!layer || !base) return;
 		this.playing = false;
 		this.pushUndo('Achatar camada de ajuste');
+		this.skipMirror();
 		let n = 0;
 		for (const la of layer.animators) {
 			if (this.boneNames[la.target] === undefined) continue;
