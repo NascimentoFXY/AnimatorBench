@@ -72,6 +72,7 @@ export const ACTIONS = [
 	{ id: 'reset_position', label: 'Zerar posição (keyframe)', category: 'Animação', default: 'Alt+G' },
 	{ id: 'reset_scale', label: 'Zerar escala (keyframe)', category: 'Animação', default: 'Alt+S' },
 	{ id: 'toggle_rotation_mode', label: 'Alternar rotação Euler / quaternion', category: 'Animação', default: '' },
+	{ id: 'mirror_selected', label: 'Espelhar os keyframes selecionados para o outro lado', category: 'Animação', default: 'Alt+M' },
 	{ id: 'mirror_offset', label: 'Substituir o outro lado pelo espelho (animação inteira)', category: 'Animação', default: 'Shift+M' },
 	{ id: 'mirror_after', label: 'Substituir o outro lado pelo espelho (daqui para frente)', category: 'Animação', default: '' },
 	{ id: 'mirror_before', label: 'Substituir o outro lado pelo espelho (daqui para trás)', category: 'Animação', default: '' },

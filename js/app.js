@@ -632,7 +632,7 @@ new Vue({
 					item('cycle_interpolation', null, this.selectedKeyframes.length > 0),
 					item('reset_keyframes', null, !!this.selectedBone || this.selectedKeyframes.length > 0), item('reset_rotation', null, !!this.selectedBone), item('reset_position', null, !!this.selectedBone), item('reset_scale', null, !!this.selectedBone), sep,
 					item('toggle_rotation_mode', this.rotationMode === 'euler' ? 'Prévia de rotação: quaternion (caminho curto)' : 'Prévia de rotação: Euler (igual ao Minecraft)'),
-					item('mirror_offset', null, !!this.animation && this.selection.length > 0), item('mirror_after', null, !!this.animation && this.selection.length > 0), item('mirror_before', null, !!this.animation && this.selection.length > 0), item('mirror_ik_target', 'Espelhar alvo do IK (daqui até o fim)', !!this.animation && this.selection.length > 0), item('mirror_ik_target_all', 'Espelhar alvo do IK (animação inteira)', !!this.animation && this.selection.length > 0),
+					item('mirror_selected', 'Espelhar keyframes selecionados', !!this.animation && (this.selectedKeyframes.length > 0 || this.selection.length > 0)), item('mirror_offset', null, !!this.animation && this.selection.length > 0), item('mirror_after', null, !!this.animation && this.selection.length > 0), item('mirror_before', null, !!this.animation && this.selection.length > 0), item('mirror_ik_target', 'Espelhar alvo do IK (daqui até o fim)', !!this.animation && this.selection.length > 0), item('mirror_ik_target_all', 'Espelhar alvo do IK (animação inteira)', !!this.animation && this.selection.length > 0),
 					item('bake_rotations', null, !!this.animation),
 					item('bake_modifiers', null, !!this.animation && this.modifiers.some(m => m.enabled)), sep,
 					item('breakdown', 'Intermediária (breakdowner)', !!this.animation && this.selectedBones.length > 0), item('set_bezier', 'Interpolação Bézier', this.selectedKeyframes.length > 0),
@@ -891,6 +891,7 @@ new Vue({
 				toggle_space: () => { this.space = this.space === 'local' ? 'world' : 'local'; },
 				toggle_mirror: () => { this.autoMirror = !this.autoMirror; this.flash(this.autoMirror ? 'Espelhamento automático ligado.' : 'Espelhamento automático desligado.', 'info'); },
 				toggle_onion: () => this.toggleOnion(),
+				mirror_selected: () => this.mirrorSelected(),
 				mirror_offset: () => this.mirrorReplace('all'),
 				mirror_after: () => this.mirrorReplace('after'),
 				mirror_before: () => this.mirrorReplace('before'),
@@ -1487,7 +1488,7 @@ new Vue({
 				return { key: 'timeline', title: keys ? this.selectedKeyframes.length + ' keyframe(s)' : 'Timeline', items: [
 					A('add_keyframe', null, !!bone), A('add_keyframe_column', 'Adicionar coluna de keyframes'), A('select_keyframe_column', 'Selecionar coluna de keyframes', anim), sep,
 					...keyItems, sep,
-					A('flip_x', 'Virar X', keys), A('flip_y', 'Virar Y', keys), A('flip_z', 'Virar Z', keys), sep,
+					A('flip_x', 'Virar X', keys), A('flip_y', 'Virar Y', keys), A('flip_z', 'Virar Z', keys), A('mirror_selected', 'Espelhar para o outro lado', keys), sep,
 					{ id: 'curves', label: 'Curvas', children: [A('clean_channels', 'Limpar canais', anim), A('decimate', 'Decimar…', anim), A('smooth_keys', 'Suavizar…', this.selectedKeyframes.length > 2), A('close_loop', 'Fechar loop', anim), A('phase_shift', 'Deslocar fase…', anim)] },
 					A('add_marker', 'Adicionar marcador', anim), A('set_preview_range', 'Intervalo de preview', anim), A('reverse_keys', 'Inverter trecho', this.selectedKeyframes.length > 1), sep,
 					A('select_all', 'Selecionar todos', anim), A('invert_selection', 'Inverter seleção', anim), sep,
@@ -1520,6 +1521,7 @@ new Vue({
 				A('grab', 'Mover com o mouse'), A('select_parent', 'Selecionar bone pai'), sep,
 				A('copy_world_pose', 'Copiar pose absoluta'), A('paste_world_pose', 'Colar pose absoluta', this.hasWorldPose),
 				A('copy', 'Copiar keyframes', keys), A('paste', this.clipboardKind === 'modifier' ? 'Colar modificador nos bones' : 'Colar keyframes', this.hasClipboard), sep,
+				A('mirror_selected', keys ? 'Espelhar keyframes selecionados' : 'Espelhar keyframes deste tempo', anim),
 				{ id: 'mirror_replace', label: 'Substituir o outro lado', children: [A('mirror_offset', 'Animação inteira', anim), A('mirror_after', 'Daqui para frente', anim), A('mirror_before', 'Daqui para trás', anim)] }, interp, sep,
 				{ id: 'poses', label: 'Poses', children: [F('pose_save', 'Salvar pose…', () => this.savePose(this.poseScope)), ...this.shownPoses.slice(0, 12).map(p => F('pose_' + p.id, 'Aplicar: ' + p.name, () => this.applyPose(p, false)))] },
 				A('add_selection_set', 'Criar conjunto de seleção'), A('toggle_motion_path', this.showMotionPath ? 'Esconder caminho de movimento' : 'Caminho de movimento'), sep,
@@ -2739,6 +2741,52 @@ new Vue({
 			if (this.mirrorPhaseMode === 'half') return 0.5;
 			if (this.mirrorPhaseMode === 'custom') return ((Number(this.mirrorPhaseCustom) || 0) / 100 % 1 + 1) % 1;
 			return 0;
+		},
+		// Copia os keyframes selecionados, espelhados, para o bone do outro lado (com a defasagem do menu), sem
+		// depender do Espelhar animando. Os outros keyframes de lá ficam; com os dois lados selecionados, eles trocam.
+		// Sem keyframes selecionados: os dos bones selecionados no tempo atual
+		mirrorSelected() {
+			if (!this.animation) { this.flash('Selecione uma animação.'); return; }
+			let list = this.selectedKeyframeObjects;
+			if (!list.length) {
+				const ids = new Set([...this.selectedBones, ...this.selection]), t = this.snapTime(this.time);
+				list = this.allKeyframes().filter(e => ids.has(e.animator.target) && Math.abs(e.kf.time - t) < 1e-4);
+			}
+			list = list.filter(e => MIRROR_CHANNELS.includes(e.kf.channel));
+			if (!list.length) { this.flash('Selecione keyframes na timeline (ou um bone com keyframe no tempo atual) para espelhar.'); return; }
+			const phase = this.mirrorPhase(), made = [], alone = new Set();
+			let molang = 0;
+			for (const { kf, animator } of list) {
+				const src = animator.target, other = this.mirrorPartner(src);
+				if (!other) { alone.add(this.boneNames[src]); continue; }
+				if (phase && kf.dataPoints.some(p => [p.x, p.y, p.z].some(isMolangText))) { molang++; continue; }
+				const k = JSON.parse(JSON.stringify(kf));
+				k.uuid = uuid();
+				k.time = round(this.mirrorTime(kf.time));
+				k.dataPoints = k.dataPoints.map(p => { const [x, y, z] = this.mirrorPoint(src, other, k.channel, [p.x, p.y, p.z]); return { ...p, x, y, z }; });
+				if (k.bezier) { k.bezier.lv = this.mirrorValues(k.channel, k.bezier.lv); k.bezier.rv = this.mirrorValues(k.channel, k.bezier.rv); }
+				// O início e o fim de um loop caem no mesmo tempo com defasagem: fica um
+				if (!made.some(m => m.other === other && m.k.channel === k.channel && Math.abs(m.k.time - k.time) < 1e-4)) made.push({ other, k });
+			}
+			const names = [...alone], left = (names.length ? ' Sem par left/right: ' + names.slice(0, 4).join(', ') + (names.length > 4 ? ' e mais ' + (names.length - 4) : '') + '.' : '') +
+				(molang ? ' ' + molang + ' com Molang ficaram de fora: não dá para atrasar uma expressão (use Defasagem Off).' : '');
+			if (!made.length) { this.flash('Nada para espelhar.' + left); return; }
+			this.playing = false;
+			this.pushUndo('Espelhar ' + made.length + ' keyframe(s)');
+			this.skipMirror();
+			for (const { other, k } of made) {
+				const dst = this.getAnimator(other, true);
+				// Canal vazio: repouso no início, para a pose não valer antes do primeiro keyframe
+				if (k.time > 1e-4 && !dst.keyframes.some(x => x.channel === k.channel) && !made.some(m => m.other === other && m.k.channel === k.channel && m.k.time < 1e-4)) {
+					const v = k.channel === 'scale' ? 1 : 0;
+					dst.keyframes.push({ uuid: uuid(), channel: k.channel, time: 0, interpolation: k.interpolation === 'bezier' ? 'linear' : k.interpolation, dataPoints: [{ x: v, y: v, z: v }] });
+				}
+				dst.keyframes = dst.keyframes.filter(x => x.channel !== k.channel || Math.abs(x.time - k.time) > 1e-4).concat(k);
+				this.ensureTimelineBone(other);
+			}
+			this.selectedKeyframes = made.map(m => m.k.uuid);
+			this.refreshPose();
+			this.flash(made.length + ' keyframe(s) espelhado(s) para o outro lado' + (phase ? ', com defasagem de ' + Math.round(phase * 360) + '°' : '') + '.' + left, 'info');
 		},
 		// Substitui os keyframes do outro lado pelo espelho dos bones selecionados, com a defasagem do menu.
 		// range: 'all' (animação inteira), 'after' (do ponteiro até o fim) ou 'before' (do início até o ponteiro).
