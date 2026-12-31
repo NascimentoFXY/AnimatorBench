@@ -27,6 +27,9 @@ const eulerNear = (q, ref, order) => {
 // Os 24 giros de 90° que deixam uma caixa com as mesmas arestas
 const BOX_TURNS = [];
 for (const a of [[0, 0, 0], [0, 90, 0], [0, 180, 0], [0, 270, 0], [90, 0, 0], [270, 0, 0]]) for (const y of [0, 90, 180, 270]) BOX_TURNS.push(quatOf(a).multiply(quatOf([0, 0, y])));
+// Bones duplicados nesta sessão: uuid -> { from: nome do original, name: nome que a cópia recebeu }. O número só
+// existe porque dois bones não podem ter o mesmo nome; ao espelhar a cópia, vale o nome do original
+const copies = new Map();
 const isCube = (el) => !el.type || el.type === 'cube';
 const isMesh = (el) => el.type === 'mesh';
 
@@ -488,6 +491,7 @@ export class ModelDoc {
 			data.uuid = newId();
 			if (!this.isGroup(id)) return this.addNode(data, parent, index);
 			data.name = this.uniqueName(data.name);
+			copies.set(data.uuid, { from: this.nameOfCopy(id), name: data.name });
 			data.children = [];
 			const kids = this.kids.get(id).slice(), made = this.addNode(data, parent, index);
 			for (const k of kids) copy(k, made);
@@ -539,18 +543,27 @@ export class ModelDoc {
 		}
 		if (this.isBox(e)) this.boxUV(e);
 	}
+	// Nome sem o número que o bone ganhou ao ser duplicado (leftLeg2, cópia de leftLeg, é leftLeg). Numa cópia de
+	// outra sessão, só dá para saber se o original está ao lado; leftLeg2 dentro de leftLeg é o nome dele mesmo
+	nameOfCopy(id) {
+		const name = this.get(id).name, made = copies.get(id);
+		if (made) return made.name === name ? made.from : name;
+		const base = String(name).replace(/\d+$/, '');
+		return base !== name && this.kids.get(this.parent.get(id)).some(x => x !== id && this.isGroup(x) && this.get(x).name === base) ? base : name;
+	}
 	// left ↔ right (X), top ↔ bottom (Y), front ↔ back (Z). Bone só troca se o nome estiver livre
 	flipName(id, name, axis) {
+		const own = name;
+		if (this.isGroup(id)) name = this.nameOfCopy(id);
 		const pairs = [[['right', 'left'], ['Right', 'Left'], ['RIGHT', 'LEFT'], ['R', 'L'], ['r', 'l']], [['top', 'bottom'], ['Top', 'Bottom'], ['TOP', 'BOTTOM']],
 			[['back', 'front'], ['rear', 'front'], ['Back', 'Front'], ['Rear', 'Front'], ['BACK', 'FRONT'], ['REAR', 'FRONT']]][axis];
 		for (const [p, q] of pairs) for (const [a, b] of [[p, q], [q, p]]) {
 			if (!String(name).includes(a)) continue;
 			let next = name.replace(a.length === 1 ? new RegExp(`(?<=^|[_. -])${a}(?=[_. -]|$)`) : a, b);
 			if (next === name) continue;
-			next = next.replace(/2$/, '');
-			return this.isGroup(id) && [...this.groups].some(([x, g]) => x !== id && g.name === next) ? name : next;
+			return this.isGroup(id) && [...this.groups].some(([x, g]) => x !== id && g.name === next) ? own : next;
 		}
-		return name;
+		return own;
 	}
 
 	// ---------------- Volta para o JSON ----------------
