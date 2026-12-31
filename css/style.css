@@ -890,3 +890,5 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 .model-form .ax-z { border-left: 2px solid #6ba8ff; }
 .panel-section > .model-tools { margin: 10px; }
 .toolbar > .badge { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-align { display: flex; gap: 6px; }
+.model-align .tool { flex: 1 1 0; white-space: nowrap; }

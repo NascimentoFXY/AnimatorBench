@@ -76,7 +76,11 @@ export function solveNoise(viewport, mod) {
 		if (loopLen) td = ((td % loopLen) + loopLen) % loopLen;
 		const k = influence * Math.pow(falloff, d);
 		const v = amps.map((a, i) => a * k * noiseValue(mod, i, td, freq, loopLen));
-		obj.quaternion.multiply(rotationToQuat(v, ZERO_EULER, inv, q));
+		rotationToQuat(v, ZERO_EULER, inv, q);
+		// Os eixos do bone mudaram no modo Modelar (Aplicar/Alinhar rotação): continua nos de quando foi criado
+		const f = mod.frames && mod.frames[obj.userData.uuid];
+		if (f) { const F = new THREE.Quaternion(...f); q.premultiply(F).multiply(F.invert()); }
+		obj.quaternion.multiply(q);
 	}
 	viewport.modelRoot.updateMatrixWorld(true);
 	return true;

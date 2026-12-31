@@ -348,6 +348,10 @@
 						<input v-for="(a, i) in ['x', 'y', 'z']" :key="a" type="number" step="any" :class="'ax-' + a" :value="modelNode.rotation[i]" @change="modelField('rotation', i, $event.target.value)">
 					</div></div>
 					<button class="tool small" v-if="modelNode.rotation && (modelNode.kind === 'group' || modelNode.kind === 'mesh')" :disabled="selection.length === 1 && !modelNode.rotation.some(Boolean)" @click="modelApplyRotation" :title="'A rotação vira 0, 0, 0 e o modelo e as animações continuam como estão (' + combo('model_apply_rotation') + ')'">Aplicar rotação</button>
+					<div class="model-align" v-if="modelNode.kind !== 'point'">
+						<button class="tool small" @click="modelAlignRotation(false)" :title="'O bone recebe a rotação média dos cubos dele; o modelo e as animações continuam como estão (' + combo('model_align_rotation') + ')'">Alinhar aos cubos</button>
+						<button class="tool small" @click="modelAlignRotation(true)" :title="'O mesmo neste bone e em cada bone de dentro que tem cubos (' + combo('model_align_rotation_chain') + ')'">Alinhar a cadeia</button>
+					</div>
 					<label v-if="modelNode.inflate !== null">Inflar<input type="number" step="any" :value="modelNode.inflate" @change="modelField('inflate', 0, $event.target.value)"></label>
 					<label v-if="modelNode.texture !== null">Textura
 						<select :value="modelNode.texture" @change="modelSetTexture(Number($event.target.value))">

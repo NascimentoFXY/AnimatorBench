@@ -66,7 +66,7 @@ function fillGaps(keys, original, curveOf, fn, base, inv, fps) {
 	return added;
 }
 
-// Depois de Aplicar Rotação os eixos dos bones são outros: reescreve os keyframes para o movimento continuar o
+// Depois de Aplicar Rotação ou Alinhar aos cubos os eixos dos bones são outros: reescreve os keyframes para o movimento continuar o
 // mesmo. Exato em cada keyframe; onde a curva entre eles se afastaria da original, entra um keyframe a mais. Devolve
 // o que não deu para converter
 export function convertAnimations(project, before, after) {
@@ -131,13 +131,18 @@ export function convertAnimations(project, before, after) {
 		}
 		if (moved(F) && (project.hitboxes || {})[id]) left.add(name + ' (hitbox)');
 		for (const anim of project.animations) for (const x of anim.modifiers || []) {
+			// Ruído: balança nos eixos do bone; guarda o giro de cada bone que ele alcança
+			if (x.type === 'noise' && moved(F) && (x.bone === id || after.isInside(id, x.bone))) {
+				const frames = { ...(x.frames || {}) }, q = F.clone().multiply(new THREE.Quaternion(...(frames[id] || [0, 0, 0, 1]))).normalize();
+				if (moved(q)) frames[id] = q.toArray(); else delete frames[id];
+				if (Object.keys(frames).length) x.frames = frames; else delete x.frames;
+			}
 			if (x.bone !== id) continue;
 			if (x.type === 'ik' && moved(F)) {
 				if (anim.animators.some(t => t.target === x.uuid && t.keyframes.some(k => /^param:offset/.test(k.channel)))) left.add(name + ' (offset do IK)');
 				else { const o = new THREE.Vector3(...['X', 'Y', 'Z'].map(k => Number(x['offset' + k]) || 0)); if (o.length()) o.applyQuaternion(F).toArray().forEach((v, i) => { x['offset' + 'XYZ'[i]] = round(v); }); }
 			}
 			if (x.type === 'limitrot') left.add(name + ' (Limit Rotation)');
-			if (x.type === 'noise' && moved(F)) left.add(name + ' (Ruído)');
 		}
 	}
 	return [...left];
@@ -462,11 +467,30 @@ export const modelingMethods = {
 		if (!ok.length) { this.flash(ids.length ? 'Um cubo sozinho não tem para onde passar a rotação. Selecione o bone.' : 'Selecione um bone.'); return; }
 		const n = this.modelEdit('Aplicar rotação de ' + this.modelNames(ok), (doc) => doc.applyRotation(ok) || false);
 		if (!n) { if (!this.saving) this.flash('A rotação já é 0, 0, 0.', 'info'); return; }
+		this.modelKeepMotion(before, 'Rotação aplicada.');
+	},
+	// Os eixos dos bones mudaram: converte as animações e avisa
+	modelKeepMotion(before, text) {
 		const left = convertAnimations(this.project, before, docOf(this.project.source));
 		this.syncHitboxes();
 		this.refreshPose();
-		if (left.length) this.flash('Rotação aplicada. Confira o que não deu para converter: ' + left.slice(0, 6).join(', ') + (left.length > 6 ? ' e mais ' + (left.length - 6) : '') + '.');
-		else this.flash('Rotação aplicada.', 'info');
+		if (left.length) this.flash(text + ' Confira o que não deu para converter: ' + left.slice(0, 6).join(', ') + (left.length > 6 ? ' e mais ' + (left.length - 6) : '') + '.');
+		else this.flash(text, 'info');
+	},
+	// O contrário de Aplicar Rotação: o bone recebe a rotação média dos cubos e eles ficam retos dentro dele.
+	// chain: também cada bone de dentro. Com um cubo selecionado, vale o bone dele
+	modelAlignRotation(chain = false) {
+		if (!this.canModel) return;
+		const before = docOf(this.project.source);
+		const ids = [...new Set(this.selection.filter(id => before.has(id)).map(id => (before.isGroup(id) ? id : before.parent.get(id))).filter(Boolean))];
+		if (!ids.length) { this.flash('Selecione um bone com cubos.'); return; }
+		const done = this.modelEdit('Alinhar rotação aos cubos: ' + this.modelNames(ids), (doc) => { const list = doc.alignRotation(ids, chain); return list.length ? list : false; });
+		if (!done) {
+			if (!this.saving) this.flash(before.leaves(ids).some(id => before.kind(id) !== 'point') ? 'A rotação já acompanha os cubos.' : 'Não há cubos na seleção para medir a rotação.', 'info');
+			return;
+		}
+		const now = docOf(this.project.source);
+		this.modelKeepMotion(before, done.length === 1 ? now.get(done[0]).name + ' alinhado aos cubos: ' + now.rotation(done[0]).map(show).join(', ') + '.' : done.length + ' bones alinhados aos cubos.');
 	},
 	// Pivô para o do pai, ou para a origem do modelo
 	modelPivotTo(where) {
@@ -627,6 +651,8 @@ export const modelingMethods = {
 			model_pivot: () => this.setModelTool('pivot'), model_center_pivot: () => this.modelCenterPivot('average'),
 			model_center_pivot_box: () => this.modelCenterPivot('center'), model_center_pivot_base: () => this.modelCenterPivot('base'),
 			model_apply_rotation: () => this.modelApplyRotation(),
+			model_align_rotation: () => this.modelAlignRotation(),
+			model_align_rotation_chain: () => this.modelAlignRotation(true),
 			model_add_cube: () => this.modelAdd('cube'), model_add_group: () => this.modelAdd('group'),
 			model_group: () => this.modelGroup(), model_ungroup: () => this.modelUngroup(),
 			model_rename: () => { this.modelReveal(this.selected); this.modelRenaming = this.selected; },
@@ -649,7 +675,8 @@ export const modelingMethods = {
 			{ id: 'pivot', label: 'Mais opções de pivô', enabled: any, children: [
 				A('model_center_pivot_box', 'No centro da caixa da geometria'), A('model_center_pivot_base', 'Na base da geometria'),
 				{ id: 'pivot_parent', label: 'No pivô do bone pai', enabled: true, run: () => this.modelPivotTo('parent') }, { id: 'pivot_zero', label: 'Na origem (0, 0, 0)', enabled: true, run: () => this.modelPivotTo('zero') }] }, sep,
-			A('model_apply_rotation', 'Aplicar rotação', any && n.kind !== 'cube'), sep,
+			A('model_apply_rotation', 'Aplicar rotação', any && n.kind !== 'cube'),
+			A('model_align_rotation', 'Alinhar rotação aos cubos', any), A('model_align_rotation_chain', 'Alinhar a cadeia aos cubos', any), sep,
 			A('model_group', 'Agrupar em um bone', any), A('model_ungroup', 'Desagrupar', !!group),
 			A('duplicate', 'Duplicar', any), A('model_rename', 'Renomear', any), A('delete_keyframes', 'Excluir', any), sep,
 			{ id: 'flip', label: 'Espelhar', enabled: any, children: [A('model_flip_x', 'Em X'), A('model_flip_y', 'Em Y'), A('model_flip_z', 'Em Z')] }, sep,

@@ -24,6 +24,9 @@ const eulerNear = (q, ref, order) => {
 	const far = (o) => o.reduce((t, v, i) => t + Math.abs(v - ref[i]), 0);
 	return far(list[1]) < far(list[0]) - 1e-3 ? list[1] : list[0];
 };
+// Os 24 giros de 90° que deixam uma caixa com as mesmas arestas
+const BOX_TURNS = [];
+for (const a of [[0, 0, 0], [0, 90, 0], [0, 180, 0], [0, 270, 0], [90, 0, 0], [270, 0, 0]]) for (const y of [0, 90, 180, 270]) BOX_TURNS.push(quatOf(a).multiply(quatOf([0, 0, y])));
 const isCube = (el) => !el.type || el.type === 'cube';
 const isMesh = (el) => el.type === 'mesh';
 
@@ -187,14 +190,61 @@ export class ModelDoc {
 			if ((kind !== 'group' && kind !== 'mesh') || !this.rotation(id).some(Boolean)) continue;
 			const q = this.quat(id);
 			if (kind === 'mesh') { const e = this.edit(id); for (const k in e.vertices) e.vertices[k] = turn(vec(e.vertices[k]), q).map(clean); }
-			else for (const c of this.kids.get(id)) {
-				const turned = q.clone().multiply(this.quat(c));
-				this.shift(c, sub(this.out(id, this.pivot(c)), this.pivot(c)));
-				if (this.get(c).type === 'locator' && !this.get(c).rotation) this.edit(c).rotation = [0, 0, 0];
-				this.setRotation(c, eulerNear(turned, this.rotation(c), this.eulerOrder(c)));
-			}
+			else this.turnInside(id, q);
 			this.edit(id).rotation = [0, 0, 0];
 			done++;
+		}
+		return done;
+	}
+	// Gira tudo que está dentro do bone em volta do pivô dele, sem mudar a rotação do bone
+	turnInside(id, q) {
+		const o = this.pivot(id);
+		for (const c of this.kids.get(id)) {
+			const turned = q.clone().multiply(this.quat(c)), p = this.pivot(c);
+			this.shift(c, sub(add(turn(sub(p, o), q), o), p));
+			if (this.get(c).type === 'locator' && !this.get(c).rotation) this.edit(c).rotation = [0, 0, 0];
+			// Resto de arredondamento vira 0 (ou o número redondo)
+			this.setRotation(c, eulerNear(turned, this.rotation(c), this.eulerOrder(c)).map(v => (Math.abs(v - Math.round(v)) < 3e-4 ? Math.round(v) : v)));
+		}
+	}
+	// Rotação média dos cubos e meshes do bone, nos eixos dele; os maiores pesam mais. Sem nenhum direto nele,
+	// inside usa os dos bones de dentro. null: não há geometria
+	averageRotation(id, inside = true) {
+		const solid = (x) => this.kind(x) === 'cube' || this.kind(x) === 'mesh';
+		let ids = this.kids.get(id).filter(solid);
+		if (!ids.length && inside) ids = this.order(id).filter(solid);
+		const list = ids.map(x => {
+			const q = this.quat(x), [a, b, c] = (this.size(x) || [0, 0, 0]).map(Math.abs);
+			for (let p = this.parent.get(x); p !== id; p = this.parent.get(p)) q.premultiply(this.quat(p));
+			return { q, box: this.kind(x) === 'cube', w: a * b + b * c + c * a + 1e-3 };
+		});
+		if (!list.length) return null;
+		// Referência: a rotação mais próxima de todas as outras
+		const far = (r) => list.reduce((s, x) => s + x.w * r.angleTo(x.q), 0);
+		let ref = list[0].q, least = Infinity;
+		for (const x of list) { const d = far(x.q); if (d < least - 1e-9) { least = d; ref = x.q; } }
+		// Uma caixa girada 90° tem as mesmas arestas: vale o giro equivalente mais perto, senão 0° e 90° dariam 45°
+		for (const x of list) if (x.box && x.q.angleTo(ref) > 75 * DEG) x.q = BOX_TURNS.map(t => x.q.clone().multiply(t)).reduce((m, t) => (t.angleTo(ref) < m.angleTo(ref) - 1e-6 ? t : m));
+		let mean = ref.clone();
+		for (let n = 0; n < 8; n++) {
+			const s = [0, 0, 0, 0];
+			for (const { q, w } of list) { const k = q.dot(mean) < 0 ? -w : w; q.toArray().forEach((v, i) => { s[i] += v * k; }); }
+			mean = new THREE.Quaternion(...s).normalize();
+		}
+		return mean;
+	}
+	// Gira o bone para a rotação média dos cubos dele sem nada sair do lugar: os cubos ficam com o que sobra
+	// (0, 0, 0 se todos têm a mesma). chain: também os bones de dentro que têm cubos. Devolve os que mudaram
+	alignRotation(ids, chain = false) {
+		const all = new Set(ids), done = [];
+		if (chain) for (const id of ids) for (const x of this.order(id)) if (this.isGroup(x)) all.add(x);
+		for (const id of this.order().filter(x => all.has(x) && this.isGroup(x))) {
+			const mean = this.averageRotation(id, !chain);
+			if (!mean || mean.angleTo(new THREE.Quaternion()) < 0.01 * DEG) continue;
+			const old = this.quat(id), rot = eulerNear(old.clone().multiply(mean), this.rotation(id), 'ZYX').map(v => (Math.abs(v - Math.round(v)) < 3e-4 ? Math.round(v) : v));
+			this.turnInside(id, quatOf(rot).invert().multiply(old));
+			this.setRotation(id, rot);
+			done.push(id);
 		}
 		return done;
 	}

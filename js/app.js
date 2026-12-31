@@ -623,7 +623,7 @@ new Vue({
 				...(this.modeling ? [{ id: 'model', label: 'Modelo', items: [
 					item('model_add_cube', 'Novo cubo'), item('model_add_group', 'Novo bone'), sep,
 					item('model_center_pivot', 'Centralizar pivô', !!this.modelNode), item('model_center_pivot_box', 'Pivô no centro da caixa da geometria', !!this.modelNode), item('model_center_pivot_base', 'Pivô na base da geometria', !!this.modelNode), sep,
-					item('model_apply_rotation', 'Aplicar rotação', !!this.modelNode && this.modelNode.kind !== 'cube'), sep,
+					item('model_apply_rotation', 'Aplicar rotação', !!this.modelNode && this.modelNode.kind !== 'cube'), item('model_align_rotation', 'Alinhar rotação aos cubos', !!this.modelNode), item('model_align_rotation_chain', 'Alinhar a cadeia aos cubos', !!this.modelNode), sep,
 					item('model_group', 'Agrupar em um bone', !!this.modelNode), item('model_ungroup', 'Desagrupar', !!this.modelNode && this.modelNode.kind === 'group'), item('duplicate', 'Duplicar', !!this.modelNode), item('model_rename', 'Renomear', !!this.modelNode), item('delete_keyframes', 'Excluir', !!this.modelNode), sep,
 					item('model_flip_x', 'Espelhar em X', !!this.modelNode), item('model_flip_y', 'Espelhar em Y', !!this.modelNode), item('model_flip_z', 'Espelhar em Z', !!this.modelNode),
 				] }] : [{ id: 'animation', label: 'Animação', items: [
@@ -1853,6 +1853,7 @@ new Vue({
 				if (m.type === 'ik') { neg(m, ['poleAngle', 'offsetX']); m.pole = flipDir(m.pole); }
 				if (m.type === 'lookat') { neg(m, ['angle']); m.axis = flipDir(m.axis); }
 				if (m.type === 'noise') neg(m, ['ampY', 'ampZ']);
+				if (m.frames) m.frames = Object.fromEntries(Object.entries(m.frames).map(([id, [x, y, z, w]]) => [swap(id), [x, -y, -z, w]]));
 				if (m.type === 'limitrot') for (const a of ['Y', 'Z']) { const lo = m['min' + a]; m['min' + a] = negateValue(m['max' + a]); m['max' + a] = negateValue(lo); }
 			});
 			const typeOf = new Map(was.map(m => [m.uuid, m.type]));
