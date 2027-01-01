@@ -301,14 +301,15 @@ export function fitRotationCurves(tracksIn, tolerance, { loop = false, springy =
 	return out(best.idx, best.vals, 'catmullrom');
 }
 
-// Bake do IK: as pernas e os parentes que as carregam (corpo, quadril…) recebem keyframes nos MESMOS tempos
-// e com a mesma interpolação. O pé fica parado porque a perna desfaz, a cada instante, o movimento do
+// Bake do IK: as pernas recebem keyframes nos MESMOS tempos dos keyframes dos parentes que as carregam (corpo,
+// quadril…), que não são regravados. O pé fica parado porque a perna desfaz, a cada instante, o movimento do
 // parente; com os keyframes desencontrados os dois só combinam nos keyframes e o pé treme entre eles.
 // Os valores são os exatos de cada tempo (sem suavizar) e o que se confere é a POSIÇÃO das articulações e
 // da ponta da cadeia, em pixels: mais uma coluna de keyframes entra onde ela se afasta do resultado.
 // sync: { nodes: [{ parent, pos, quat, scale, rot, loc }], checks: [{ node, p }], size: comprimento da cadeia }, com os parentes antes dos
 // filhos. pos/quat/scale: valores por amostra (ou um só, se parado); rot/loc: faixa que os substitui, ou -1.
-// Faixa com driver: true é de um parente; amostras com fixed: true são keyframes dele e sempre ficam.
+// Parente sem modificador não tem faixa (rot: -1): vale o movimento real dele, das amostras. Faixa com driver: true
+// é de um parente que também está sendo cozinhado; amostras com fixed: true são keyframes de parentes e sempre ficam.
 export function fitSyncedCurves(tracks, tolerance, { nodes, checks, size }, loop) {
 	const pts = tracks[0].points, n = pts.length;
 	// 1° de precisão vale 1 px numa perna de 100 px ou mais; nas menores, proporcional ao tamanho

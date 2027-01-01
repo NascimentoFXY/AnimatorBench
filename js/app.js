@@ -4050,6 +4050,19 @@ new Vue({
 					if (moved.has(bone)) moved.get(bone).push({ t, key: f % SUB === 0, v: this.poseValuesRaw(obj, 'position', null, mods) });
 				}
 			}
+			// O modificador não mudou nada nesta animação (limite nunca alcançado, influência 0…): os keyframes
+			// do bone ficam como foram feitos, com a interpolação e o Molang deles
+			const curveAt = (bone, channel, t) => {
+				const track = prepared && prepared.tracks.find(x => x.target === bone), keys = track && track.channels[channel];
+				return (keys && keys.length && sampleChannel(keys, t)) || [0, 0, 0];
+			};
+			const q = new THREE.Quaternion(), r = new THREE.Quaternion(), sameAngle = Math.min(0.05, (this.bakeTolerance || 0.5) * 0.1) * Math.PI / 180;
+			for (const bone of bones) {
+				const base = viewport.objectsByUuid.get(bone).userData.baseRotation;
+				if (!withAdjust.includes(bone) && !keepRotation.has(bone) && samples.get(bone).every(p => rotationToQuat(p.v, base, inv, q).angleTo(rotationToQuat(curveAt(bone, 'rotation', p.t), base, inv, r)) <= sameAngle)) keepRotation.add(bone);
+			}
+			const samePosition = (bone, points) => points.every(p => curveAt(bone, 'position', p.t).every((v, c) => Math.abs(v - p.v[c]) < 0.01));
+			for (const [bone, points] of moved) if (samePosition(bone, points)) moved.delete(bone);
 			// Grupos com os mesmos tempos de keyframe: os bones de um modificador (a cadeia do IK, da física…),
 			// juntando modificadores que dividem bones. Bones de grupos diferentes continuam independentes.
 			const groupOf = new Map(bones.map(b => [b, b]));
@@ -4100,6 +4113,7 @@ new Vue({
 					applyAnimation(prepared, f / fps, viewport);
 					list.push({ t: f / fps, v: this.poseValuesRaw(obj, 'position', null, mods).map(round) });
 				}
+				if (samePosition(boneId, list)) continue;
 				const keep = list.filter((p, i) => {
 					if (i === 0 || i === list.length - 1) return true;
 					const a = list[i - 1], b = list[i + 1];
@@ -4109,8 +4123,9 @@ new Vue({
 			}
 			return { bones, tolerance: this.bakeTolerance || 0.5, groups: jobGroups, still, moved: movedBones };
 		},
-		// Cadeias de IK e os parentes animados que as carregam, para ganharem keyframes nos mesmos tempos (ver
-		// fitSyncedCurves). null: nenhum IK desta animação pode ser feito assim
+		// Cadeias de IK e os parentes que as carregam (ver fitSyncedCurves). Os parentes sem modificador não são
+		// regravados: a cadeia ganha keyframes nos tempos dos deles e é conferida contra o movimento que eles
+		// fazem de verdade. null: nenhum IK desta animação pode ser feito assim
 		sampleSyncedIK(anim, mods, modifiers, baked, keepRotation) {
 			const active = modifiers.filter(m => m.enabled);
 			const pathOf = (id) => { const list = []; for (let o = viewport.objectsByUuid.get(id); o && o !== viewport.modelRoot; o = o.parent) list.unshift(o); return list; };
@@ -4128,19 +4143,16 @@ new Vue({
 				if (!id) return node;
 				node.base = o.userData.basePosition.toArray();
 				const base = plainEuler(o.userData.baseRotation);
-				const source = prepared.tracks.find(t => t.target === id), raw = anim.animators.find(x => x.target === id);
+				const source = prepared.tracks.find(t => t.target === id);
 				if (baked.has(id) && !keepRotation.has(id)) { node.rot = tracks.length; tracks.push({ bone: id, channel: 'rotation', points: [], base, inv, driver: !chain.has(id) }); }
 				for (const channel of ['rotation', 'position']) {
 					const keys = source && source.channels[channel];
-					// Molang, degraus e keyframes com dois valores ficam como estão, assim como o bone de um modificador que continua ligado
-					if (!keys || keys.length < 2 || (channel === 'rotation' && (node.rot >= 0 || active.some(m => affectedBones(viewport, m).includes(id))))) continue;
-					if (raw.keyframes.some(k => k.channel === channel && (k.interpolation === 'step' || k.dataPoints.length > 1 || k.dataPoints.some(p => [p.x, p.y, p.z].some(isMolangText))))) continue;
-					node[channel === 'rotation' ? 'rot' : 'loc'] = tracks.length;
-					tracks.push({ bone: id, channel, points: [], base, inv, driver: true, position: channel === 'position', keys });
+					if (!keys || keys.length < 2 || (channel === 'rotation' && node.rot >= 0)) continue;
 					for (const k of keys) own.add(round(k.time));
 				}
 				return node;
 			});
+			if (!tracks.length) return null;
 			// Pontos conferidos: cada articulação, a ponta que persegue o alvo e dois pontos ao lado dela (o giro do pé)
 			const checks = objs.map((o, i) => ({ node: i, p: [0, 0, 0] })).filter((c, i) => nodes[i].parent >= 0);
 			for (const m of iks) {
@@ -4158,12 +4170,11 @@ new Vue({
 				objs.forEach((o, i) => { nodes[i].pos.push(o.position.toArray()); nodes[i].quat.push([o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w]); nodes[i].scale.push(o.scale.toArray()); });
 				for (const tr of tracks) {
 					const prev = tr.points.length ? tr.points[tr.points.length - 1].v : this.curveRotationAt(tr.bone, at.t);
-					tr.points.push({ ...at, v: tr.keys ? sampleChannel(tr.keys, at.t).slice() : quatToRotation(viewport.objectsByUuid.get(tr.bone).quaternion, tr.base, inv, prev || [0, 0, 0]) });
+					tr.points.push({ ...at, v: quatToRotation(viewport.objectsByUuid.get(tr.bone).quaternion, tr.base, inv, prev || [0, 0, 0]) });
 				}
 			}
 			for (const nd of nodes) for (const k of ['pos', 'quat', 'scale']) if (nd[k].every(v => v.every((x, c) => x === nd[k][0][c]))) nd[k].length = 1;
-			for (const tr of tracks) delete tr.keys;
-			const done = new Set(tracks.filter(tr => baked.has(tr.bone) && tr.channel === 'rotation').map(tr => tr.bone));
+			const done = new Set(tracks.map(tr => tr.bone));
 			return { tracks, sync: { nodes, checks, size }, done };
 		},
 		// 2ª parte: troca os keyframes dos bones cozinhados pelos ajustados. Devolve quantos foram gravados
