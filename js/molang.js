@@ -217,6 +217,17 @@ export function evalMolang(src, ctx) {
 	return c.fn ? c.fn(ctx) : 0;
 }
 
+// Expressão tocada s vezes mais rápido: o tempo (e a duração, que encolhe junto) é multiplicado por s. Um número
+// que já multiplica o tempo absorve o fator: q.anim_time * 360 -> q.anim_time * 720
+export function scaleMolangTime(text, s) {
+	return String(text).replace(/\b(?:q|query)\.(?:anim_time|life_time|anim_length)\b(\s*\*\s*(\d*\.?\d+)(?![\w.]))?/gi, (all, mul, n, at, src) => {
+		const name = mul ? all.slice(0, -mul.length) : all;
+		const num = (v) => String(Number(v.toPrecision(8)));
+		if (/[/%]\s*$/.test(src.slice(0, at))) return '(' + name + ' * ' + num(s) + ')' + (mul || ''); // divisor: não pode juntar
+		const f = num(s * (n === undefined ? 1 : Number(n)));
+		return f === '1' ? name : name + ' * ' + f;
+	});
+}
 export function isMolangText(value) {
 	return typeof value === 'string' && value.trim() !== '' && !/^-?\d*\.?\d+(e-?\d+)?$/i.test(value.trim());
 }

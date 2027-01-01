@@ -445,6 +445,7 @@
 					</div>
 					<div class="tool-grid anim-tools" v-else>
 						<button class="tool small" @click="createAdditiveLayer" title="Nova animação que soma por cima desta, sem mexer nos keyframes dela">＋ Camada de ajuste</button>
+						<button class="tool small" @click="askSpeed" title="Deixa a animação mais rápida ou mais lenta: muda o espaço entre os keyframes, a duração e o FPS">Velocidade…</button>
 						<button class="tool small" @click="askTransition" :disabled="project.animations.length < 2" title="Ver a troca entre duas animações com blend">Prévia de transição…</button>
 						<button class="tool small" @click="saveAnimationToLibrary()" title="Guarda esta animação para usar em qualquer modelo">★ Salvar na biblioteca</button>
 					</div>
@@ -1132,6 +1133,7 @@
 					<select v-else-if="f.type === 'select'" v-model="toolDialog.values[f.key]"><option v-for="o in f.options" :key="o[0]" :value="o[0]">{{ o[1] }}</option></select>
 					<input v-else type="text" v-model="toolDialog.values[f.key]" spellcheck="false">
 				</label>
+				<p class="tool-info" v-if="toolDialog.info">{{ toolDialog.info(toolDialog.values) }}</p>
 			</div>
 			<div class="modal-footer">
 				<button type="button" class="tool" v-if="toolDialog.extra" @click="toolDialogExtra">{{ toolDialog.extra.label }}</button>

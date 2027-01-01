@@ -296,10 +296,11 @@ export function effectsToBBAnimator(effects) {
 	return keyframes.length ? { name: 'Effects', type: 'effect', keyframes } : null;
 }
 
-function effectsFromBBAnimator(animator) {
+// scale: velocidade mudada no AnimatorBench depois de abrir
+function effectsFromBBAnimator(animator, scale) {
 	const out = {};
 	for (const kf of (animator && animator.keyframes) || []) {
-		const t = timeKey(kf.time);
+		const t = timeKey(kf.time / (scale || 1));
 		const dp = (kf.data_points || [])[0] || {};
 		if (kf.channel === 'sound') (out.sound_effects = out.sound_effects || {})[t] = { effect: dp.effect || '' };
 		else if (kf.channel === 'particle') {
@@ -371,7 +372,7 @@ export function toBedrockAnimationFile(project, animations) {
 		}
 		if (Object.keys(bones).length) a.bones = bones;
 		// Efeitos: do .animation.json importado ou do animador de efeitos do .bbmodel
-		const effects = (anim.bedrock && anim.bedrock.effects) || effectsFromBBAnimator(Object.values(orig.animators || {}).find(x => x.type === 'effect'));
+		const effects = (anim.bedrock && anim.bedrock.effects) || effectsFromBBAnimator(Object.values(orig.animators || {}).find(x => x.type === 'effect'), anim.timeScale);
 		Object.assign(a, effects || {});
 		out.animations[anim.name] = a;
 	}

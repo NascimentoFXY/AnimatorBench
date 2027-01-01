@@ -109,6 +109,7 @@ export const ACTIONS = [
 	{ id: 'clear_preview_range', label: 'Limpar intervalo de preview', category: 'Animação', default: 'Alt+P' },
 	{ id: 'toggle_loop_ends', label: 'Loop: manter o primeiro e o último keyframe iguais', category: 'Animação', default: '' },
 	{ id: 'close_loop', label: 'Ciclo: fechar loop (fim = início)', category: 'Animação', default: '' },
+	{ id: 'anim_speed', label: 'Mudar a velocidade da animação (keyframes e FPS)', category: 'Animação', default: '' },
 	{ id: 'phase_shift', label: 'Ciclo: deslocar fase', category: 'Animação', default: '' },
 	{ id: 'clean_channels', label: 'Limpar canais (remove keyframes redundantes)', category: 'Animação', default: '' },
 	{ id: 'decimate', label: 'Decimar keyframes', category: 'Animação', default: '' },

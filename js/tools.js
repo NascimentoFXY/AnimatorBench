@@ -9,6 +9,7 @@ import { ACTIONS, formatCombo } from './keybinds.js';
 import { modelData } from './modeling.js';
 import { loadModelFile, uuid } from './formats.js';
 import { playerFile } from './player.js';
+import { isMolangText, scaleMolangTime } from './molang.js';
 import { limbTip, ikEffectorLocal, MODIFIER_TYPES } from './modifiers.js';
 import { encodeGif } from './gif.js';
 
@@ -306,6 +307,73 @@ export const toolMethods = {
 		if (anim.loop !== 'loop') anim.loop = 'loop';
 		this.refreshPose();
 		this.flash('Loop fechado em ' + n + ' canal(is): o último quadro repete o primeiro.', 'info');
+	},
+	// Velocidade: aproxima ou afasta tudo no tempo (2 = duas vezes mais rápida) e muda o FPS junto, então cada
+	// keyframe continua no mesmo quadro
+	askSpeed() {
+		const anim = this.animation;
+		if (!anim) { this.flash('Selecione uma animação para mudar a velocidade.'); return; }
+		const fps = anim.snapping || 24, L = anim.length || 0, sec = (v) => +v.toFixed(3) + ' s';
+		this.openToolDialog({
+			title: 'Velocidade da animação',
+			text: '0.5 deixa 2× mais lenta; 2 deixa 2× mais rápida. Os keyframes se afastam ou se aproximam, e a duração e o FPS mudam junto.',
+			fields: [{ key: 'speed', label: 'Velocidade', type: 'number', value: 1, step: 0.1, min: 0.1, max: 10 }],
+			info: (v) => {
+				const s = Number(v.speed);
+				if (!(s >= 0.1 && s <= 10)) return 'Use um valor entre 0.1 e 10.';
+				return 'Duração: ' + sec(L) + ' → ' + sec(L / s) + ' · FPS: ' + fps + ' → ' + Math.max(1, Math.round(fps * s));
+			},
+			ok: 'Aplicar',
+			run: (v) => this.changeSpeed(Number(v.speed)),
+		});
+	},
+	changeSpeed(s) {
+		if (!this.animation) return;
+		if (!(s >= 0.1 && s <= 10)) { this.flash('A velocidade vai de 0.1 a 10.'); return; }
+		if (Math.abs(s - 1) < 1e-6) return;
+		// Camada de ajuste toca junto com a base: mudam as duas
+		const base = this.animation.additiveOf || this.animation.uuid;
+		const list = this.project.animations.filter(a => a === this.animation || a.uuid === base || a.additiveOf === base);
+		this.playing = false;
+		this.pushUndo('Velocidade ' + s + '×');
+		this.skipMirror(true);
+		let sims = false;
+		const t0 = this.time;
+		for (const anim of list) {
+			const old = anim.snapping || 24, exact = old * s, fps = Math.max(1, Math.round(exact)), whole = Math.abs(exact - fps) < 1e-6;
+			// Estava num quadro e o FPS novo é inteiro: cai exatamente no mesmo quadro
+			const at = (t) => { const f = t * old; return round(whole && Math.abs(f - Math.round(f)) < 0.01 ? Math.round(f) / fps : t / s); };
+			const rate = new Set((anim.modifiers || []).filter(m => m.type === 'noise').map(m => m.uuid));
+			for (const a of anim.animators) for (const k of a.keyframes) {
+				k.time = at(k.time);
+				if (k.bezier) for (const h of ['lt', 'rt']) if (k.bezier[h]) k.bezier[h] = k.bezier[h].map(v => round(v / s));
+				const faster = k.channel === 'param:frequency' && rate.has(a.target);
+				for (const p of k.dataPoints || []) for (const c of ['x', 'y', 'z']) {
+					if (isMolangText(p[c])) p[c] = scaleMolangTime(p[c], s);
+					if (faster && c === 'x') p[c] = isMolangText(p[c]) ? '(' + p[c] + ') * ' + s : round((Number(p[c]) || 0) * s);
+				}
+				if (faster && k.bezier) for (const h of ['lv', 'rv']) if (k.bezier[h]) k.bezier[h] = k.bezier[h].map(v => round(v * s));
+			}
+			for (const m of anim.modifiers || []) {
+				if (m.type === 'noise') { m.frequency = round((Number(m.frequency) || 0) * s); m.delay = round((Number(m.delay) || 0) / s); }
+				if (m.type === 'rigidbody') m.start = round((Number(m.start) || 0) / s);
+				if (m.enabled && (m.type === 'physics' || m.type === 'rigidbody')) sims = true;
+			}
+			for (const m of anim.markers || []) m.time = at(m.time);
+			if (anim.previewRange) this.$set(anim, 'previewRange', { start: at(anim.previewRange.start), end: at(anim.previewRange.end) });
+			// Sons e partículas: os importados do Bedrock mudam aqui; os do .bbmodel, ao salvar (timeScale)
+			const fx = anim.bedrock && anim.bedrock.effects;
+			if (fx) for (const key of Object.keys(fx)) fx[key] = Object.fromEntries(Object.entries(fx[key] || {}).map(([t, v]) => [String(round((parseFloat(t) || 0) / s)), v]));
+			this.$set(anim, 'timeScale', (anim.timeScale || 1) * s);
+			anim.length = at(anim.length || 0);
+			anim.snapping = fps;
+			if (anim === this.animation) this.time = at(t0);
+		}
+		this.refreshPose();
+		const a = this.animation;
+		this.flash('Velocidade ' + s + '×: ' + +a.length.toFixed(3) + ' s a ' + a.snapping + ' FPS.' +
+			(list.length > 1 ? ' A base e as camadas de ajuste mudaram juntas.' : '') +
+			(sims ? ' A física é recalculada no tempo novo, então pode balançar diferente.' : ''), 'info');
 	},
 	askPhaseShift() {
 		if (!this.animation) return;

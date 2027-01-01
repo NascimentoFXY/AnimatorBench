@@ -314,7 +314,11 @@ function toBBAnimations(project, animations) {
 		const orig = originals.get(anim.uuid) || {};
 		const animators = {};
 		// Animadores que o AnimatorBench não edita (efeitos, etc.) continuam como estavam
-		for (const [key, a] of Object.entries(orig.animators || {})) if (a.type && a.type !== 'bone') animators[key] = clone(a);
+		for (const [key, a] of Object.entries(orig.animators || {})) if (a.type && a.type !== 'bone') {
+			animators[key] = clone(a);
+			// Velocidade mudada depois de abrir: os efeitos do arquivo original acompanham
+			if (anim.timeScale) for (const k of animators[key].keyframes || []) k.time = Math.round((Number(k.time) || 0) / anim.timeScale * 10000) / 10000;
+		}
 		for (const a of anim.animators) {
 			// Canal Ajuste é só do AnimatorBench (já entra cozinhado na rotação)
 			const kfs = a.keyframes.filter(k => k.channel !== 'adjust');
@@ -378,7 +382,7 @@ export function serializeProject(project, bakedAnimations, kind) {
 	if (kind === 'abmodel') {
 		out.animatorbench = {
 			version: ABMODEL_VERSION,
-			animations: clone(project.animations), // cada uma com os seus modificadores (versão 2)
+			animations: clone(project.animations).map(a => { delete a.timeScale; return a; }), // (timeScale já entrou nos efeitos) cada uma com os seus modificadores (versão 2)
 			hitboxes: clone(project.hitboxes || {}), // tamanhos de hitbox alterados (o resto é automático)
 			controls: clone(project.controls || {}), // controles (formas) dos bones
 			selectionSets: clone(project.selectionSets || []), // conjuntos de seleção
