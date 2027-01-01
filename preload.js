@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('animatorbench', {
 	startupInfo: () => ipcRenderer.invoke('app:startup-info'),
 	saveDialog: (defaultPath, kind) => ipcRenderer.invoke('dialog:save', defaultPath, kind),
 	saveFile: (filePath, content) => ipcRenderer.invoke('file:save', filePath, content),
+	readPackFile: (filePath) => ipcRenderer.invoke('file:read-pack', filePath),
 	saveBinary: (filePath, base64) => ipcRenderer.invoke('file:save-binary', filePath, base64),
 	pickModel: () => ipcRenderer.invoke('dialog:pick-model'),
 	libraryLoad: () => ipcRenderer.invoke('library:load'),

@@ -1202,7 +1202,7 @@
 						<input type="number" class="autosave-min" min="0" max="120" step="1" :value="autosaveMinutes" @change="autosaveMinutes = Math.max(0, Math.min(120, Math.round(Number($event.target.value) || 0)))"> minutos
 						<span class="hint-text">{{ autosaveMinutes > 0 ? '(0 desliga)' : '(desligado)' }}</span>
 					</label>
-					<p class="hint-text">O salvamento automático grava a aba aberta no próprio .abmodel quando há alterações (um projeto aberto de .bbmodel ou .geo.json precisa ser salvo uma vez como .abmodel antes).<template v-if="lastAutosave"> Último: {{ lastAutosave }}.</template></p>
+					<p class="hint-text">O salvamento automático grava a aba aberta no próprio arquivo quando há alterações (um projeto aberto de .bbmodel ou .geo.json precisa ser salvo uma vez com Ctrl+S antes). Os .animation.json e o .geo.json ligados ao projeto só são atualizados pelo Ctrl+S.<template v-if="lastAutosave"> Último: {{ lastAutosave }}.</template></p>
 				</div>
 				<div class="keybind-group settings-general style-skill">
 					<h4>Skill de estilo (Claude)</h4>

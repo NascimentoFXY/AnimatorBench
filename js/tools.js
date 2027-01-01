@@ -1013,6 +1013,8 @@ export const toolMethods = {
 				}).filter(Boolean);
 				for (const a of anim.animators) for (const k of a.keyframes) k.uuid = uuid();
 			}
+			delete anim.path; // o arquivo de animações é o do outro modelo
+			delete anim.saved;
 			anim.modifiers = this.inheritedIK(true);
 			let name = anim.name;
 			while (this.project.animations.some(a => a.name === name)) name = anim.name + ' (importada' + (name === anim.name ? '' : ' 2') + ')';

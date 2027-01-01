@@ -95,6 +95,9 @@ export function geometryToBBModel(geo, name, texture) {
 			color: 0, uuid: uuid(), export: true, mirror_uv: !!b.mirror, isOpen: false, locked: false,
 			visibility: !b.neverRender, autouv: 0, children: [],
 		};
+		if (b.binding) group.bedrock_binding = b.binding;
+		if (b.reset) group.reset = true;
+		if (b.material) group.material = b.material;
 		if (groups.has(b.name)) warnings.push(`Bone "${b.name}" aparece duas vezes na geometria.`);
 		groups.set(b.name, group);
 		order.push([group, b.parent]);
@@ -130,6 +133,7 @@ export function geometryToBBModel(geo, name, texture) {
 					const uv = dir === 'up' || dir === 'down' ? [u + w, v + h, u, v] : [u, v, u + w, v + h];
 					cube.faces[dir] = { uv, texture: 0 };
 					if (f.uv_rotation) cube.faces[dir].rotation = num(f.uv_rotation);
+					if (f.material_instance) cube.faces[dir].material_name = f.material_instance;
 				}
 			}
 			elements.push(cube);
@@ -291,24 +295,31 @@ export function effectsToBBAnimator(effects) {
 		for (const [t, v] of Object.entries(obj || {})) for (const item of [].concat(v)) keyframes.push({ channel, data_points: toPoints(item), uuid: uuid(), time: parseFloat(t) || 0, color: -1, interpolation: 'linear' });
 	};
 	add('sound', effects.sound_effects, (s) => [{ effect: (s && s.effect) || '' }]);
-	add('particle', effects.particle_effects, (p) => [{ effect: (p && p.effect) || '', locator: (p && p.locator) || '', script: (p && p.pre_effect_script) || '' }]);
+	add('particle', effects.particle_effects, (p) => [{ effect: (p && p.effect) || '', locator: (p && p.locator) || '', script: (p && p.pre_effect_script) || '', ...(p && p.bind_to_actor === false ? { bind_to_actor: false } : {}) }]);
 	add('timeline', effects.timeline, (s) => [{ script: [].concat(s).join('\n') }]);
 	return keyframes.length ? { name: 'Effects', type: 'effect', keyframes } : null;
 }
 
 // scale: velocidade mudada no AnimatorBench depois de abrir
-function effectsFromBBAnimator(animator, scale) {
+export function effectsFromBBAnimator(animator, scale) {
 	const out = {};
+	// Vários efeitos no mesmo tempo viram uma lista
+	const add = (channel, t, v) => {
+		const o = out[channel] = out[channel] || {};
+		o[t] = o[t] === undefined ? v : [].concat(o[t], v);
+	};
 	for (const kf of (animator && animator.keyframes) || []) {
 		const t = timeKey(kf.time / (scale || 1));
-		const dp = (kf.data_points || [])[0] || {};
-		if (kf.channel === 'sound') (out.sound_effects = out.sound_effects || {})[t] = { effect: dp.effect || '' };
-		else if (kf.channel === 'particle') {
-			const p = { effect: dp.effect || '' };
-			if (dp.locator) p.locator = dp.locator;
-			if (dp.script) p.pre_effect_script = dp.script;
-			(out.particle_effects = out.particle_effects || {})[t] = p;
-		} else if (kf.channel === 'timeline') (out.timeline = out.timeline || {})[t] = String(dp.script || '').split('\n').filter(Boolean);
+		for (const dp of kf.data_points || []) {
+			if (kf.channel === 'sound') add('sound_effects', t, { effect: dp.effect || '' });
+			else if (kf.channel === 'particle') {
+				const p = { effect: dp.effect || '' };
+				if (dp.locator) p.locator = dp.locator;
+				if (dp.script) p.pre_effect_script = dp.script;
+				if (dp.bind_to_actor === false) p.bind_to_actor = false;
+				add('particle_effects', t, p);
+			} else if (kf.channel === 'timeline') add('timeline', t, String(dp.script || '').split('\n').filter(Boolean));
+		}
 	}
 	return out;
 }
@@ -339,7 +350,7 @@ export function toBedrockAnimationFile(project, animations) {
 		if (orig.override && extra.override_previous_animation === undefined) extra.override_previous_animation = true;
 		for (const k of ['anim_time_update', 'blend_weight', 'start_delay', 'loop_delay']) if (orig[k] && extra[k] === undefined) extra[k] = orig[k];
 		for (const k of ['anim_time_update', 'blend_weight', 'start_delay', 'loop_delay', 'override_previous_animation']) if (extra[k] !== undefined && extra[k] !== '') a[k] = extra[k];
-		a.animation_length = r4(Number(anim.length) || 0);
+		if (Number(anim.length) > 0) a.animation_length = r4(Number(anim.length)); // sem duração (só Molang): o campo não existe, como no Blockbench
 		const bones = {};
 		const seen = new Set();
 		for (const animator of anim.animators) {
@@ -368,7 +379,10 @@ export function toBedrockAnimationFile(project, animations) {
 				});
 				channels[channel] = obj;
 			}
-			if (Object.keys(channels).length) bones[bone] = Object.assign(bones[bone] || {}, channels);
+			if (!Object.keys(channels).length) continue;
+			// "Rotação global" do Blockbench
+			const global = ((orig.animators || {})[animator.target] || {}).rotation_global;
+			bones[bone] = Object.assign(bones[bone] || {}, global ? { relative_to: { rotation: 'entity' } } : {}, channels);
 		}
 		if (Object.keys(bones).length) a.bones = bones;
 		// Efeitos: do .animation.json importado ou do animador de efeitos do .bbmodel
@@ -376,5 +390,5 @@ export function toBedrockAnimationFile(project, animations) {
 		Object.assign(a, effects || {});
 		out.animations[anim.name] = a;
 	}
-	return { content: JSON.stringify(out, null, '\t'), warnings: [...new Set(warnings)] };
+	return { json: out, content: JSON.stringify(out, null, '\t'), warnings: [...new Set(warnings)] };
 }

@@ -341,17 +341,24 @@ ipcMain.handle('dialog:save', async (event, defaultPath, kind) => {
 		abmodel: [{ name: 'Projeto AnimatorBench (com modificadores)', extensions: ['abmodel'] }],
 		bbmodel: [{ name: 'Blockbench Model (modificadores cozinhados)', extensions: ['bbmodel'] }],
 		animation: [{ name: 'Animações Bedrock (.animation.json)', extensions: ['json'] }],
+		geometry: [{ name: 'Modelo Bedrock (.geo.json)', extensions: ['json'] }],
 		controller: [{ name: 'Animation Controller Bedrock (.animation_controllers.json)', extensions: ['json'] }],
 		webm: [{ name: 'Vídeo WebM', extensions: ['webm'] }],
 		gif: [{ name: 'GIF animado', extensions: ['gif'] }],
 		library: [{ name: 'Biblioteca de animações AnimatorBench', extensions: ['ablib'] }],
 	};
 	const result = await dialog.showSaveDialog(mainWindow, {
-		title: kind === 'bbmodel' ? 'Exportar .bbmodel' : kind === 'animation' ? 'Exportar animações Bedrock' : kind === 'controller' ? 'Exportar animation controller' : kind === 'webm' || kind === 'gif' ? 'Exportar vídeo' : kind === 'library' ? 'Exportar biblioteca de animações' : 'Salvar projeto',
+		title: kind === 'bbmodel' ? 'Exportar .bbmodel' : kind === 'animation' ? 'Exportar animações Bedrock' : kind === 'geometry' ? 'Exportar modelo Bedrock' : kind === 'controller' ? 'Exportar animation controller' : kind === 'webm' || kind === 'gif' ? 'Exportar vídeo' : kind === 'library' ? 'Exportar biblioteca de animações' : 'Salvar projeto',
 		defaultPath,
 		filters: kind === 'any' ? [...filters.abmodel, ...filters.bbmodel] : filters[kind],
 	});
 	return result.canceled || !result.filePath ? null : result.filePath;
+});
+// .geo.json / .animation.json ligados ao projeto, lidos antes de gravar por cima só o que mudou
+ipcMain.handle('file:read-pack', async (event, filePath) => {
+	if (typeof filePath !== 'string' || !/\.json$/i.test(filePath) || !path.isAbsolute(filePath)) return { folder: false, content: null };
+	if (!fs.existsSync(filePath)) return { folder: fs.existsSync(path.dirname(filePath)), content: null };
+	return { folder: true, content: await fs.promises.readFile(filePath, 'utf8') };
 });
 ipcMain.handle('file:save', async (event, filePath, content) => {
 	ownWrites.set(path.resolve(filePath), Date.now()); // não avisa "alterado no disco" pelo próprio salvamento

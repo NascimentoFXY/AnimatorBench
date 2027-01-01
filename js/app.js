@@ -5,6 +5,7 @@ import { Viewport } from './viewport.js';
 import { loadModelFile, countElements, uuid, serializeProject } from './formats.js';
 import { playerFile } from './player.js';
 import { parseBedrockAnimations, toBedrockAnimationFile } from './bedrock.js';
+import { dirOf, fileName, resolvePath, relativePath, samePath, isBedrockFormat, hasBlockbenchIK, mergeAnimations, mergeGeometry, unsupportedElements } from './pack-files.js';
 import { prepareAnimation, applyAnimation, advanceTime, sampleChannel, bezierHandles, quatToRotation, rotationToQuat, eulerSlerpError, slerpRotationValues } from './animation.js';
 import GraphPanel from './graph.js';
 import TimelinePanel, { CHANNELS, CHANNEL_LABELS, channelClass } from './timeline.js';
@@ -37,6 +38,12 @@ let prepared = null;
 // Conteúdo de cada projeto no último salvamento/abertura (para saber se há alterações não salvas)
 const savedContent = new WeakMap();
 const projectContent = (p) => JSON.stringify({ animations: p.animations, hitboxes: p.hitboxes || {}, controls: p.controls || {}, model: p.modelRev || 0 });
+// Arquivos do resource pack por projeto: { geoRev: modelo que está no .geo.json, anims: Map(uuid -> { sig, name, path }) }
+const packStore = new WeakMap();
+const packSig = (a) => JSON.stringify({ ...a, path: undefined, saved: undefined });
+// .geo.json de cada .bbmodel (o formato não guarda o caminho; o Blockbench também lembra por fora)
+const GEO_KEY = 'animatorbench.geoPaths';
+const geoPaths = () => { try { return JSON.parse(localStorage.getItem(GEO_KEY) || '{}') || {}; } catch (e) { return {}; } };
 let modifierClipboard = null; // modificador copiado (Ctrl+C com o card focado), colado em outros bones
 let keyframeClipboard = null; // keyframes copiados (Ctrl+C) // animação preparada (fora da reatividade do Vue)
 let parentGroupOf = new Map(); // uuid do elemento -> uuid do grupo pai
@@ -599,7 +606,7 @@ new Vue({
 			return [
 				{ id: 'file', label: 'Arquivo', items: [
 					item('new_tab'), item('open_model', 'Abrir modelo…'), item('open_player', 'Player (Steve): animar'), item('open_player_model', 'Player (Steve): modelar'), item('close_tab'), sep,
-					item('save', null, hasProject), item('save_as', 'Salvar como…', hasProject), item('export_bbmodel', 'Exportar .bbmodel (com bake)…', hasProject), item('export_bedrock_animations', 'Exportar animações Bedrock (.animation.json)…', hasProject && this.project.animations.length > 0), sep,
+					item('save', null, hasProject), item('save_as', 'Salvar como…', hasProject), item('export_bbmodel', 'Exportar .bbmodel (com bake)…', hasProject), item('export_bedrock_model', 'Exportar modelo Bedrock (.geo.json)…', hasProject && isBedrockFormat(this.project)), item('export_bedrock_animations', 'Exportar animações Bedrock (.animation.json)…', hasProject && this.project.animations.length > 0), sep,
 					item('import_from_model', 'Importar animações de outro modelo…', hasProject), item('export_video', 'Exportar vídeo / GIF…', !!this.animation), item('export_controller', 'Exportar animation controller…', hasProject && this.project.animations.length > 0), item('validate', 'Validar para o Minecraft', hasProject), sep,
 					item('pick_style_folder', this.styleFolder ? 'Trocar pasta de referência do estilo…' : 'Pasta de referência do estilo…'), item('update_style_skill', 'Atualizar skill de estilo', !!this.styleFolder && !this.styleBusy), sep,
 					item('settings', 'Configurações…'), sep, item('quit', 'Sair'),
@@ -883,6 +890,7 @@ new Vue({
 				save: () => this.saveProject('save'),
 				save_as: () => this.saveProject('save_as'),
 				export_bbmodel: () => this.saveProject('export_bbmodel'),
+				export_bedrock_model: () => this.exportBedrockModel(),
 				export_bedrock_animations: () => this.exportBedrockAnimations(),
 				close_tab: () => this.closeTab(this.activeTab),
 				settings: () => { this.settingsOpen = true; },
@@ -1308,15 +1316,16 @@ new Vue({
 			const min = Number(this.autosaveMinutes) || 0;
 			if (min > 0) this.autosaveTimer = setInterval(() => this.autosave(), min * 60000);
 		},
-		// Salva a aba aberta no próprio .abmodel, sem perguntar. Projetos que ainda não são .abmodel
+		// Salva a aba aberta no próprio arquivo, sem perguntar. Projetos que ainda não foram salvos aqui
 		// (abertos de .bbmodel/.geo.json) não são gravados: o aviso pede um "Salvar" uma vez.
 		async autosave() {
 			const p = this.project;
 			if (!p || this.saving || !this.isDirty(p) || this.loading || this.closePrompt) return;
 			// Não interrompe uma reprodução nem um arraste: tenta de novo em 15 s
 			if (this.playing || this.mouseHeld || (viewport && viewport.grabbing)) { setTimeout(() => this.autosave(), 15000); return; }
-			if (!/\.abmodel$/i.test(p.path || '')) {
-				if (!p.autosaveWarned) { p.autosaveWarned = true; this.flash('Salvamento automático: salve este projeto como .abmodel (' + this.combo('save') + ') para ele ser salvo sozinho.', 'info'); }
+			// Um .bbmodel só é gravado sozinho depois do primeiro Ctrl+S nele, e enquanto couber tudo no formato
+			if (!/\.abmodel$/i.test(p.path || '') && !(p.savedDirect === p.path && this.savesDirect())) {
+				if (!p.autosaveWarned) { p.autosaveWarned = true; this.flash('Salvamento automático: salve este projeto uma vez (' + this.combo('save') + ') para ele ser salvo sozinho.', 'info'); }
 				return;
 			}
 			await this.saveProject('autosave');
@@ -1417,6 +1426,7 @@ new Vue({
 				tab.state = { parentGroupOf: groups, activeAnimation: project.animations.length ? 0 : -1 };
 				await this.restoreTabState();
 				this.timelineBones = this.animatedBones();
+				this.linkPackFiles(project);
 				this.markSaved(project);
 			} catch (err) {
 				console.error(err);
@@ -4315,6 +4325,157 @@ new Vue({
 			job.then(clear, clear);
 			return job;
 		},
+		// ---------------- Arquivos do resource pack ligados ao projeto ----------------
+		// Ao abrir: caminhos completos, e o que já está igual nos arquivos
+		linkPackFiles(project) {
+			const dir = project.path ? dirOf(project.path) : null, anims = new Map();
+			for (const a of project.animations) {
+				const saved = a.saved !== false;
+				delete a.saved;
+				a.path = resolvePath(dir, a.path) || undefined;
+				if (a.path && saved) anims.set(a.uuid, { sig: packSig(a), name: a.name, path: a.path });
+				if (!a.path) delete a.path;
+			}
+			if (/\.json$/i.test(project.path || '') && project.bedrockGeometry) { project.geoPath = project.legacyGeometry ? null : project.path; project.geoSaved = true; }
+			else {
+				const known = geoPaths()[project.path];
+				if (!project.geoPath && known) { project.geoPath = known.path; project.geoSaved = known.saved; }
+				project.geoPath = resolvePath(dir, project.geoPath);
+			}
+			packStore.set(project, { geoRev: project.geoSaved === false ? null : project.modelRev || 0, anims });
+		},
+		packOf(project) {
+			if (!packStore.has(project)) packStore.set(project, { geoRev: null, anims: new Map() });
+			return packStore.get(project);
+		},
+		packCurrent(project, a) {
+			const e = this.packOf(project).anims.get(a.uuid);
+			return !!e && samePath(e.path, a.path) && e.sig === packSig(a);
+		},
+		// Animação nova: vai para o arquivo das outras, quando todas usam o mesmo
+		adoptPackPath(project) {
+			const files = project.animations.filter(a => a.path).map(a => a.path);
+			if (!files.length || files.some(f => !samePath(f, files[0]))) return;
+			for (const a of project.animations) if (!a.path) a.path = files[0];
+		},
+		// Grava o que mudou nos .animation.json e no .geo.json que já têm pasta. Devolve { done, problems }
+		async writePackFiles(project, frozen, baked) {
+			const done = [], problems = [];
+			if (!isBedrockFormat(project)) return { done, problems };
+			const pack = this.packOf(project);
+			const attempt = async (file, merge) => {
+				try {
+					const found = await bridge.readPackFile(file);
+					if (!found.folder) { problems.push(fileName(file) + ' (a pasta não existe)'); return false; }
+					const content = merge(found.content);
+					if (content !== null) { await bridge.saveFile(file, content); done.push(fileName(file)); }
+					return true;
+				} catch (err) { console.error(err); problems.push(fileName(file) + ' (' + (err.message || err) + ')'); return false; }
+			};
+			const files = new Map();
+			for (const a of frozen.animations) {
+				if (!a.path || this.packCurrent(project, a)) continue;
+				if (hasBlockbenchIK(project, a)) { problems.push(a.name + ' (usa o IK do Blockbench: salve por ele)'); continue; }
+				const k = a.path.toLowerCase();
+				if (!files.has(k)) files.set(k, []);
+				files.get(k).push(a);
+			}
+			for (const list of files.values()) {
+				const file = list[0].path, uuids = new Set(list.map(a => a.uuid));
+				const copies = JSON.parse(JSON.stringify(baked.filter(a => uuids.has(a.uuid))));
+				bakeBezierForBedrock(copies);
+				const items = copies.map(anim => { const e = pack.anims.get(anim.uuid); return { anim, oldName: e && samePath(e.path, file) ? e.name : null }; });
+				const names = new Set(frozen.animations.filter(a => samePath(a.path, file)).map(a => a.name));
+				if (await attempt(file, text => mergeAnimations(text, frozen, items, names))) for (const a of list) pack.anims.set(a.uuid, { sig: packSig(a), name: a.name, path: a.path });
+			}
+			const rev = frozen.modelRev || 0;
+			if (project.geoPath && pack.geoRev !== rev && await attempt(project.geoPath, text => mergeGeometry(text, frozen.source))) pack.geoRev = rev;
+			return { done, problems };
+		},
+		// Caminhos e "já está no arquivo" de cada animação, como vão no projeto gravado em target
+		packFields(project, frozen, animations, target) {
+			const dir = dirOf(target), orig = new Map((project.source.animations || []).map(a => [a.uuid, a.path]));
+			const v5 = parseInt(project.source.meta && project.source.meta.format_version) >= 5;
+			const live = new Map(frozen.animations.map(a => [a.uuid, { path: a.path, saved: this.packCurrent(project, a) }]));
+			for (const a of new Set([...frozen.animations, ...animations])) {
+				const l = live.get(a.uuid), was = orig.get(a.uuid);
+				if (!l || !l.path) continue;
+				a.path = was && samePath(resolvePath(dir, was), l.path) ? was : v5 || /\.abmodel$/i.test(target) ? relativePath(dir, l.path) : l.path;
+				a.saved = l.saved;
+			}
+			frozen.geoSaved = this.packOf(project).geoRev === (frozen.modelRev || 0);
+			frozen.geoPath = project.geoPath ? relativePath(dir, project.geoPath) : null;
+		},
+		rememberGeoPath(project) {
+			if (!project.geoPath || !/\.bbmodel$/i.test(project.path || '')) return;
+			const all = geoPaths();
+			delete all[project.path];
+			all[project.path] = { path: project.geoPath, saved: this.packOf(project).geoRev === (project.modelRev || 0) };
+			for (const k of Object.keys(all).slice(0, -200)) delete all[k];
+			localStorage.setItem(GEO_KEY, JSON.stringify(all));
+		},
+		packNote({ done, problems }) {
+			return (done.length ? ' Atualizado(s) também: ' + done.join(', ') + '.' : '') + (problems.length ? ' Não gravado(s): ' + problems.slice(0, 3).join('; ') + (problems.length > 3 ? '…' : '') + '.' : '');
+		},
+		// Exporta o modelo e passa a atualizar esse .geo.json no Ctrl+S
+		async exportBedrockModel() {
+			const project = this.project;
+			if (!project || !isBedrockFormat(project)) { this.flash('Só modelos no formato Bedrock viram .geo.json.'); return; }
+			const base = (project.path || project.name).replace(/(\.geo)?\.(abmodel|bbmodel|json)$/i, '');
+			const target = await bridge.saveDialog(project.geoPath || base + '.geo.json', 'geometry');
+			if (!target) return;
+			await this.exclusiveSave(async () => { try {
+				const rev = project.modelRev || 0, found = await bridge.readPackFile(target);
+				const content = mergeGeometry(found.content, project.source);
+				if (content !== null) await bridge.saveFile(target, content);
+				project.geoPath = resolvePath(null, target);
+				this.packOf(project).geoRev = rev;
+				this.rememberGeoPath(project);
+				const lost = unsupportedElements(project.source);
+				this.flash('Modelo exportado em ' + fileName(target) + '. O Ctrl+S passa a atualizar este arquivo.' + (lost ? ' ' + lost + ' elemento(s) que o Bedrock não tem (ex.: mesh) ficaram de fora.' : ''), 'info');
+			} catch (err) {
+				console.error(err);
+				this.flash('Erro ao exportar: ' + (err.message || err));
+			} });
+		},
+		// Projeto aberto de um .geo.json: o que só cabe num .abmodel
+		onlyOutsidePack() {
+			const p = this.project, out = this.onlyInAbmodel();
+			if (!p.geoPath) out.push('geometria no formato antigo');
+			if (p.animations.some(a => !a.path)) out.push('animações sem arquivo .animation.json');
+			if (p.animations.some(a => a.animators.some(x => x.keyframes.some(k => k.interpolation === 'bezier')))) out.push('curvas Bézier');
+			if (unsupportedElements(p.source)) out.push('meshes');
+			return out;
+		},
+		async writePackOnly(project) {
+			try {
+				const frozen = this.frozenProject();
+				const { animations } = await this.bakedAnimationsForExport(frozen);
+				const result = await this.writePackFiles(project, frozen, animations);
+				if (!result.problems.length) savedContent.set(project, projectContent(frozen));
+				this.flash(result.done.length || result.problems.length ? (result.done.length ? 'Salvo em ' + result.done.join(', ') + '.' : '') + this.packNote({ done: [], problems: result.problems }) : 'Salvo: nada mudou nos arquivos.', 'info');
+				return !result.problems.length;
+			} catch (err) {
+				console.error(err);
+				this.flash('Erro ao salvar: ' + (err.message || err));
+				return false;
+			}
+		},
+		// O que o projeto tem e o .bbmodel não guarda
+		onlyInAbmodel() {
+			const p = this.project, out = [], some = (o) => Object.keys(o || {}).length > 0;
+			if (p.animations.some(a => (a.modifiers || []).length || a.animators.some(x => x.keyframes.some(k => k.channel === 'adjust')))) out.push('modificadores');
+			if (p.animations.some(a => a.additiveOf)) out.push('camadas de ajuste');
+			if (p.animations.some(a => (a.markers || []).length)) out.push('marcadores');
+			if (some(p.controls)) out.push('controles');
+			if (some(p.hitboxes)) out.push('hitboxes alteradas');
+			if (some(p.poses)) out.push('poses');
+			if (some(p.selectionSets)) out.push('conjuntos de seleção');
+			return out;
+		},
+		savesDirect() {
+			return /\.bbmodel$/i.test(this.project.path || '') && !this.onlyInAbmodel().length;
+		},
 		async saveProject(mode) {
 			if (!this.project) return false;
 			if (!this.project.source) { if (mode === 'autosave') return false; this.flash('Salvar funciona para projetos abertos de .bbmodel ou .abmodel (modelos Java .json ainda não).'); return false; }
@@ -4322,14 +4483,22 @@ new Vue({
 			const current = this.project.path || '';
 			const base = current ? current.replace(/(\.geo)?\.(abmodel|bbmodel|json)$/i, '') : this.project.name;
 			let target = null;
-			// Salvar (Ctrl+S) e Salvar como sempre gravam .abmodel (com os modificadores editáveis). Um
-			// .bbmodel aberto não é sobrescrito: o Ctrl+S pede onde criar o .abmodel (ao lado, mesmo nome);
-			// depois disso o projeto passa a ser o .abmodel. .bbmodel só por "Exportar .bbmodel".
-			if ((mode === 'save' || mode === 'autosave') && /\.abmodel$/i.test(current)) target = current;
+			if (mode !== 'autosave') this.adoptPackPath(this.project);
+			// Aberto de um .geo.json: grava nele e nos .animation.json, se couber tudo
+			const geo = mode === 'save' && this.project.bedrockGeometry && /\.json$/i.test(current);
+			if (geo && !this.onlyOutsidePack().length) return this.exclusiveSave(() => this.writePackOnly(this.project));
+			// Salvar (Ctrl+S) grava no próprio arquivo. Um .bbmodel com modificadores (ou outra coisa que só o
+			// .abmodel guarda) não é sobrescrito: o Ctrl+S pede onde criar o .abmodel (ao lado, mesmo nome) e o
+			// projeto passa a ser ele. Salvar como grava .abmodel; outra cópia .bbmodel, por "Exportar .bbmodel".
+			if ((mode === 'save' || mode === 'autosave') && (/\.abmodel$/i.test(current) || this.savesDirect())) target = current;
 			else if (mode === 'autosave') return false;
 			else if (mode === 'export_bbmodel') target = await bridge.saveDialog(base + '.bbmodel', 'bbmodel');
-			else target = await bridge.saveDialog(base + '.abmodel', 'abmodel');
-			if (target && mode !== 'export_bbmodel' && !/\.abmodel$/i.test(target)) target = target.replace(/(\.(bbmodel|json))?$/i, '') + '.abmodel';
+			else {
+				if (geo) this.flash('Os arquivos do Bedrock não guardam: ' + this.onlyOutsidePack().join(', ') + '. Salve como .abmodel para não perder.', 'info');
+				else if (mode === 'save' && /\.bbmodel$/i.test(current)) this.flash('O .bbmodel não guarda: ' + this.onlyInAbmodel().join(', ') + '. Salve como .abmodel para não perder (ou use Exportar .bbmodel).', 'info');
+				target = await bridge.saveDialog(base + '.abmodel', 'abmodel');
+			}
+			if (target && (mode === 'save_as' || target !== current) && mode !== 'export_bbmodel' && !/\.abmodel$/i.test(target)) target = target.replace(/(\.(bbmodel|json))?$/i, '') + '.abmodel';
 			if (!target) return false;
 			const kind = /\.bbmodel$/i.test(target) ? 'bbmodel' : 'abmodel';
 			return this.exclusiveSave(() => this.writeProject(mode, target, kind));
@@ -4341,15 +4510,23 @@ new Vue({
 			try {
 				const frozen = this.frozenProject();
 				const { animations, baked } = await this.bakedAnimationsForExport(frozen);
-				const content = serializeProject(frozen, animations, kind);
+				// Ctrl+S também atualiza os arquivos do resource pack (o automático e o Salvar como, não)
+				const pack = mode === 'save' ? await this.writePackFiles(project, frozen, animations) : { done: [], problems: [] };
+				const sent = projectContent(frozen);
+				const out = animations.map(a => ({ ...a }));
+				this.packFields(project, frozen, out, target);
+				const content = serializeProject(frozen, out, kind);
 				const saved = await bridge.saveFile(target, content);
 				// Exportar .bbmodel não troca o arquivo do projeto; salvar/salvar como sim
 				if (mode !== 'export_bbmodel') {
+					// No mesmo .bbmodel, o nome do modelo (que pode ser outro que o do arquivo) fica como está
+					if (kind === 'bbmodel') this.project.savedDirect = saved.path;
+					else this.project.name = saved.name.replace(/\.(abmodel|bbmodel)$/i, '');
 					this.project.path = saved.path;
-					this.project.name = saved.name.replace(/\.(abmodel|bbmodel)$/i, '');
 					const tab = this.tabs[this.activeTab];
 					if (tab) tab.name = this.project.name;
-					savedContent.set(project, projectContent(frozen));
+					savedContent.set(project, sent);
+					this.rememberGeoPath(project);
 				}
 				clearTimeout(slow);
 				if (mode !== 'autosave') this.styleAfterSave(saved.path);
@@ -4360,8 +4537,8 @@ new Vue({
 				}
 				const allMods = frozen.animations.flatMap(a => a.modifiers || []);
 				const enabled = allMods.filter(m => m.enabled).length;
-				if (kind === 'abmodel') this.flash('Projeto salvo em ' + saved.name + ' (com ' + allMods.length + ' modificador(es) editáveis, nas animações).', 'info');
-				else this.flash('Salvo em ' + saved.name + (enabled ? ': ' + enabled + ' modificador(es) cozinhados (' + baked + ' keyframes). Os modificadores não ficam no .bbmodel; para continuar editando, salve também como .abmodel.' : '.'), 'info');
+				if (kind === 'abmodel') this.flash('Projeto salvo em ' + saved.name + ' (com ' + allMods.length + ' modificador(es) editáveis, nas animações).' + this.packNote(pack), 'info');
+				else this.flash('Salvo em ' + saved.name + (enabled ? ': ' + enabled + ' modificador(es) cozinhados (' + baked + ' keyframes). Os modificadores não ficam no .bbmodel; para continuar editando, salve também como .abmodel.' : '.') + this.packNote(pack), 'info');
 				return true;
 			} catch (err) {
 				clearTimeout(slow);
@@ -4385,6 +4562,7 @@ new Vue({
 			let replaced = 0;
 			for (const anim of withBones) {
 				const i = this.project.animations.findIndex(a => a.name === anim.name);
+				if (file.path) anim.path = resolvePath(null, file.path) || undefined;
 				anim.modifiers = i >= 0 ? (this.project.animations[i].modifiers || []) : this.inheritedIK(true);
 				if (i >= 0) { this.project.animations.splice(i, 1, anim); replaced++; } else this.project.animations.push(anim);
 			}
@@ -4407,6 +4585,12 @@ new Vue({
 				const { content, warnings } = toBedrockAnimationFile(this.project, animations);
 				if (bez) warnings.push(bez + ' trecho(s) Bézier convertidos em keyframes lineares (o Bedrock não tem Bézier).');
 				const saved = await bridge.saveFile(target, content);
+				// As que não tinham arquivo passam a ser atualizadas neste pelo Ctrl+S
+				const file = resolvePath(null, saved.path), pack = this.packOf(this.project);
+				for (const a of this.project.animations) {
+					if (!a.path) a.path = file;
+					if (samePath(a.path, file)) pack.anims.set(a.uuid, { sig: packSig(a), name: a.name, path: file });
+				}
 				this.flash(animations.length + ' animação(ões) exportada(s) em ' + saved.name + (baked ? ' (' + baked + ' keyframes cozinhados dos modificadores)' : '') + '.' + (warnings.length ? ' ' + warnings.join(' ') : ''), 'info');
 			} catch (err) {
 				console.error(err);

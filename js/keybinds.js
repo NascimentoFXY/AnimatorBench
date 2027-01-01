@@ -8,6 +8,7 @@ export const ACTIONS = [
 	{ id: 'save', label: 'Salvar', category: 'Arquivo', default: 'Ctrl+S' },
 	{ id: 'save_as', label: 'Salvar como (.abmodel / .bbmodel)', category: 'Arquivo', default: 'Ctrl+Shift+S' },
 	{ id: 'export_bbmodel', label: 'Exportar .bbmodel (modificadores cozinhados)', category: 'Arquivo', default: 'Ctrl+E' },
+	{ id: 'export_bedrock_model', label: 'Exportar modelo Bedrock (.geo.json)', category: 'Arquivo', default: '' },
 	{ id: 'export_bedrock_animations', label: 'Exportar animações Bedrock (.animation.json)', category: 'Arquivo', default: 'Ctrl+Shift+E' },
 	{ id: 'settings', label: 'Configurações', category: 'Arquivo', default: 'Ctrl+,' },
 	{ id: 'import_from_model', label: 'Importar animações de outro modelo (retarget)', category: 'Arquivo', default: '' },

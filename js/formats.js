@@ -81,6 +81,7 @@ async function parseBedrockGeometry(json, file, bridge) {
 	const project = parseBBModel(bb, { name: file.name, path: file.path });
 	project.name = name;
 	project.bedrockGeometry = true;
+	project.legacyGeometry = !Array.isArray(json['minecraft:geometry']);
 	project.warnings.push(...warnings, ...geoWarnings);
 	// Animações da entidade, dos arquivos em animations/ do resource pack
 	if (animationNames.size && bridge && bridge.bedrockAnimations) {
@@ -91,6 +92,7 @@ async function parseBedrockGeometry(json, file, bridge) {
 			try { aj = parseJsonLoose(f.content); } catch (e) { continue; }
 			const { animations, missingBones } = parseBedrockAnimations(aj, project, animationNames);
 			missingBones.forEach(b => missing.add(b));
+			for (const anim of animations) anim.path = f.path; // o Ctrl+S grava de volta no arquivo de origem
 			for (const anim of animations) if (!project.animations.some(a => a.name === anim.name)) project.animations.push(anim);
 		}
 		if (missing.size) project.warnings.push(`Bones das animações que não existem na geometria (ignorados): ${[...missing].slice(0, 6).join(', ')}${missing.size > 6 ? '…' : ''}.`);
@@ -260,6 +262,7 @@ function parseBBModel(json, file) {
 			length: Number(anim.length) || 0,
 			snapping: anim.snapping || 24,
 			animators,
+			...(anim.path ? { path: anim.path, saved: anim.saved !== false } : {}), // .animation.json de onde veio
 		});
 	}
 	project.source = deepFreeze(json);
@@ -286,7 +289,13 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 
 function applyAnimatorBenchData(project, data) {
 	if (!data || typeof data !== 'object') return;
-	if (Array.isArray(data.animations)) project.animations = clone(data.animations);
+	if (Array.isArray(data.animations)) {
+		// Projetos de antes do salvamento no .animation.json: o caminho está só na parte do Blockbench
+		const files = new Map(project.animations.map(a => [a.uuid, a.path]));
+		project.animations = clone(data.animations);
+		for (const a of project.animations) if (!a.path && files.get(a.uuid)) { a.path = files.get(a.uuid); a.saved = false; }
+	}
+	if (typeof data.geoPath === 'string') { project.geoPath = data.geoPath; project.geoSaved = data.geoSaved !== false; }
 	// Versão 1: modificadores do projeto inteiro (o app copia para cada animação ao abrir).
 	// Versão 2: cada animação traz os seus (animations[i].modifiers).
 	if (Array.isArray(data.modifiers)) project.modifiers = clone(data.modifiers);
@@ -345,6 +354,15 @@ function toBBAnimations(project, animations) {
 				}),
 			});
 		}
+		// O resto do arquivo original continua: bones sem keyframes (rotação global, etc.) e animadores de bones
+		// que não estão no modelo. Keyframes de parâmetro (param:) são sobra de versões antigas
+		for (const [key, a] of Object.entries(orig.animators || {})) {
+			if (animators[key] || (a.type && a.type !== 'bone')) continue;
+			const kept = bones.has(key) ? [] : clone(a.keyframes || []).filter(k => !/^(param:|adjust$)/.test(k.channel));
+			if (!bones.has(key) && !kept.length && (a.keyframes || []).length) continue;
+			if (anim.timeScale) for (const k of kept) k.time = Math.round((Number(k.time) || 0) / anim.timeScale * 10000) / 10000;
+			animators[key] = Object.assign(clone(a), a.keyframes || kept.length ? { keyframes: kept } : {});
+		}
 		// Efeitos de uma animação importada do Bedrock (sons, partículas, timeline)
 		if (anim.bedrock && anim.bedrock.effects && !Object.values(animators).some(a => a.type === 'effect')) {
 			const fx = effectsToBBAnimator(anim.bedrock.effects);
@@ -363,7 +381,7 @@ function toBBAnimations(project, animations) {
 			length: anim.length,
 			snapping: anim.snapping,
 			animators,
-		});
+		}, anim.path ? { path: anim.path, saved: anim.saved !== false } : {});
 	});
 }
 
@@ -388,6 +406,7 @@ export function serializeProject(project, bakedAnimations, kind) {
 			selectionSets: clone(project.selectionSets || []), // conjuntos de seleção
 			poses: clone(project.poses || []), // biblioteca de poses do projeto
 			pinnedBones: clone(project.pinnedBones || []), // bones fixos no topo da timeline
+			...(project.geoPath ? { geoPath: project.geoPath, geoSaved: project.geoSaved !== false } : {}), // .geo.json do modelo
 		};
 	}
 	return JSON.stringify(out, null, '\t');
