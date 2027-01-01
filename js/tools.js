@@ -739,6 +739,7 @@ export const toolMethods = {
 			values.push([t, this.poseValues(loc, 'position').map(round)]);
 		}
 		for (const [t, val] of values) this.setKeyframe(mod.target, 'position', t, val);
+		this.releaseEndRotation(mod, [...times]);
 		mod.enabled = true;
 		v.syncLocators();
 		this.refreshPose();
@@ -1532,7 +1533,7 @@ Object.assign(toolMethods, {
 		if (!d) return;
 		const name = String(d.name || '').trim();
 		if (name && this.project.animations.some(a => a.name === name)) { this.flash('Já existe uma animação com esse nome.'); return; }
-		const modifiers = this.newAnimSourceMods.filter(m => d.chosen[m.uuid]).map(m => JSON.parse(JSON.stringify(m)));
+		const modifiers = this.newAnimSourceMods.filter(m => d.chosen[m.uuid]).map(m => { const copy = JSON.parse(JSON.stringify(m)); delete copy.endBaked; return copy; });
 		this.newAnimDialog = null;
 		this.createAnimation(true, { name, length: Math.max(0.05, Number(d.length) || 1), loop: d.loop, modifiers });
 	},

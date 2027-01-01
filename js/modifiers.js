@@ -196,6 +196,9 @@ export function createIK(boneUuid, chainRoot, name) {
 		polePosition: [0, 0, 0],
 		influence: 1,
 		lockEndRotation: true,
+		// A rotação do bone final não herda o giro dos pais (tronco, quadril…): os keyframes dele valem a partir
+		// do repouso. Arquivos antigos não têm o campo: continuam herdando
+		freeEndRotation: true,
 		// Joelho virtual: para membros de 1 bone só (modelos simples, como os do Minecraft). Uma coxa
 		// invisível é simulada acima do bone (bone pai virtual); o bone vira a canela.
 		virtualKnee: false,
@@ -218,6 +221,20 @@ export function chainJoints(viewport, mod) {
 		if (o.userData.uuid === mod.chainRoot) break;
 	}
 	return joints;
+}
+
+// O bone final do IK está solto do giro dos pais? (endBaked: a rotação cozinhada já tem esse giro)
+export function endIsFree(mod) {
+	return mod.type === 'ik' && !mod.virtualKnee && !!mod.lockEndRotation && !!mod.freeEndRotation && !mod.endBaked;
+}
+// Base (no mundo) a que os keyframes de rotação do bone final se aplicam: a do pai no repouso, misturada com a
+// do pai só com os keyframes conforme a influência. Chamar com a pose ainda sem o IK
+export function ikEndBase(viewport, mod, end, influence) {
+	const q = new THREE.Quaternion();
+	restWorldMatrix(viewport, end).decompose(new THREE.Vector3(), q, new THREE.Vector3());
+	q.multiply(new THREE.Quaternion().setFromEuler(end.userData.baseRotation).invert());
+	if (influence === undefined) influence = Math.max(0, Math.min(1, paramAt(viewport, mod, 'influence', undefined, 1)));
+	return influence < 1 ? end.parent.getWorldQuaternion(new THREE.Quaternion()).slerp(q, influence) : q;
 }
 
 const _qp = new THREE.Quaternion();
@@ -411,7 +428,9 @@ export function solveIK(viewport, mod) {
 	const n = chain.length;
 	const nodes = [...chain, end];
 	const fk = chain.map(j => j.quaternion.clone());
-	const endWorldQuat = end.getWorldQuaternion(new THREE.Quaternion());
+	const fkEndQuat = end.getWorldQuaternion(new THREE.Quaternion());
+	// Rotação final do bone no mundo: a dos keyframes, com ou sem o giro dos pais
+	const endWorldQuat = endIsFree(mod) ? ikEndBase(viewport, mod, end, influence).multiply(end.quaternion) : fkEndQuat;
 
 	// Pose de repouso: posições, rotações e comprimentos dos segmentos
 	const restM = nodes.map(o => restWorldMatrix(viewport, o));
@@ -433,7 +452,7 @@ export function solveIK(viewport, mod) {
 	kRest.normalize();
 
 	// Giro (Y) do bone final em relação ao repouso: a dobra acompanha para onde o pé aponta
-	const yaw = mod.followEnd === false ? new THREE.Quaternion() : yawOnly(endWorldQuat.clone().multiply(restQ[n].clone().invert()));
+	const yaw = mod.followEnd === false ? new THREE.Quaternion() : yawOnly(fkEndQuat.clone().multiply(restQ[n].clone().invert()));
 
 	// Direção da dobra agora
 	const root = chain[0].getWorldPosition(new THREE.Vector3());

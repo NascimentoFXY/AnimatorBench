@@ -855,6 +855,8 @@
 							<label class="check" v-if="!mod.poleTarget && !mod.virtualKnee" title="O joelho/cotovelo aponta para onde o bone final (ex.: o pé) está virado no eixo Y">
 								<input type="checkbox" :checked="mod.followEnd !== false" @change="setModifierField(mod, 'followEnd', $event.target.checked)"> Dobra segue o giro (Y) do bone final</label>
 							<label class="check" v-if="!mod.virtualKnee"><input type="checkbox" :checked="mod.lockEndRotation" @change="setModifierField(mod, 'lockEndRotation', $event.target.checked)"> Manter rotação do bone final</label>
+							<label class="check" v-if="!mod.virtualKnee && mod.lockEndRotation" title="A mão ou o pé não gira junto quando você gira o tronco, o quadril ou outro bone acima. Os keyframes de rotação do próprio bone continuam valendo. Ao marcar, a pose do tempo atual não muda. Desmarcado: herda o giro dos pais">
+								<input type="checkbox" :checked="!!mod.freeEndRotation" @change="setFreeEnd(mod, $event.target.checked)"> Não girar com os bones pais</label>
 							<div class="modifier-actions">
 								<button class="tool small" @click="snapTargetToBone(mod)" title="Leva o alvo até o bone final no tempo atual (cria keyframe de posição)">Alvo no bone</button>
 								<button class="tool small" @click="mirrorIKTarget(mod, 'target', $event.shiftKey)" :disabled="!mirrorBoneOf(mod.bone)" :title="mirrorBoneOf(mod.bone) ? 'Espelha este alvo para o do IK de ' + boneNames[mirrorBoneOf(mod.bone)] + ': o tempo atual e todos os keyframes seguintes (' + combo('mirror_ik_target') + '). Shift+clique: a animação inteira.' : 'O bone não tem par left/right pelo nome'">⇋ Espelhar alvo</button>

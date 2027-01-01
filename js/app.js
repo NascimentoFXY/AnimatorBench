@@ -9,7 +9,7 @@ import { dirOf, fileName, resolvePath, relativePath, samePath, isBedrockFormat, 
 import { prepareAnimation, applyAnimation, advanceTime, sampleChannel, bezierHandles, quatToRotation, rotationToQuat, eulerSlerpError, slerpRotationValues } from './animation.js';
 import GraphPanel from './graph.js';
 import TimelinePanel, { CHANNELS, CHANNEL_LABELS, channelClass } from './timeline.js';
-import { MODIFIER_TYPES, createFakeParent, canFakeParent, inputBones, withoutFakeParent, POLE_DIRECTIONS, createIK, limbTip, ikEffectorLocal, virtualThighLength, createPhysics, createLookAt, LOOK_AXES, createLimitRotation, createNoise, globalAngles, SIM_TYPES, evaluationOrder, simulatePhysics, affectedBones, adjustableBones, boneAngles, ANIMATABLE_PARAMS } from './modifiers.js';
+import { MODIFIER_TYPES, createFakeParent, canFakeParent, inputBones, withoutFakeParent, POLE_DIRECTIONS, createIK, endIsFree, ikEndBase, limbTip, ikEffectorLocal, virtualThighLength, createPhysics, createLookAt, LOOK_AXES, createLimitRotation, createNoise, globalAngles, SIM_TYPES, evaluationOrder, simulatePhysics, affectedBones, adjustableBones, boneAngles, ANIMATABLE_PARAMS, paramAt } from './modifiers.js';
 import { fitRotationCurves } from './bake-fit.js';
 import { createRigidBody, simulateRigidBody, boneHitbox } from './rigidbody.js';
 import { CONTROL_SHAPES, CONTROL_COLORS, defaultControl, shapeIconPath, sideColor } from './controls.js';
@@ -1818,7 +1818,9 @@ new Vue({
 			const list = ((from && from.modifiers) || []).filter(m => m.type === 'ik' || m.type === 'fakeparent');
 			return list.map(m => {
 				const copy = JSON.parse(JSON.stringify(m));
-				if (withMotion) copy.enabled = false;
+				delete copy.endBaked; // os keyframes cozinhados não vêm junto
+				// Movimento pronto, feito sem o IK: ao religar, a rotação da mão/pé é convertida para não saltar
+				if (withMotion) { if (endIsFree(copy)) copy.endBaked = true; copy.enabled = false; }
 				return copy;
 			});
 		},
@@ -2083,6 +2085,7 @@ new Vue({
 				const anim = this.project.animations[i];
 				let list = (anim.modifiers || []).slice();
 				const copy = JSON.parse(JSON.stringify(mod));
+				delete copy.endBaked;
 				const same = list.findIndex(m => m.uuid === mod.uuid);
 				if (same >= 0) { list[same] = copy; updated++; }
 				else if (list.some(m => m.type === mod.type && m.bone === mod.bone)) { skipped.push(anim.name); continue; }
@@ -2102,6 +2105,7 @@ new Vue({
 		copyModifier(mod) {
 			if (!mod) return;
 			const data = JSON.parse(JSON.stringify(mod));
+			delete data.endBaked;
 			// IK: tamanho da cadeia (quantos parentes acima do bone final) para refazer no outro bone
 			if (mod.type === 'ik' && !mod.virtualKnee) data.chainDepth = Math.max(1, this.ancestorsOf(mod.bone).findIndex(a => a.uuid === mod.chainRoot) + 1);
 			modifierClipboard = data;
@@ -2158,7 +2162,7 @@ new Vue({
 					added++;
 				}
 				Object.assign(mod, JSON.parse(JSON.stringify(settings)));
-				if (src.type === 'ik') mod.virtualKnee = virtual;
+				if (src.type === 'ik') { mod.virtualKnee = virtual; mod.freeEndRotation = !!src.freeEndRotation; }
 				if (src.type === 'ik' && src.poleTarget && !mod.poleTarget) poles.push(mod);
 			}
 			this.setModifiers(list);
@@ -3957,6 +3961,7 @@ new Vue({
 		},
 		setModifierField(mod, key, value) {
 			this.pushUndo();
+			if (key === 'enabled' && value && !mod.enabled && mod.endBaked) { this.skipMirror(true); this.releaseEndRotation(mod); }
 			// Parâmetro animado: o valor vai para o keyframe do tempo atual
 			if ((ANIMATABLE_PARAMS[mod.type] || []).includes(key) && this.paramKeys(mod, key).length) {
 				if (key === 'poleAngle') this.setPoleAngleLive(mod, value);
@@ -3970,6 +3975,59 @@ new Vue({
 				if (key === 'enabled' && !value && this.selection.some(id => id === mod.target || id === mod.poleTarget)) this.select(mod.bone);
 			}
 			this.refreshPose();
+		},
+		setFreeEnd(mod, on) {
+			this.playing = false;
+			this.pushUndo('Rotação do bone final');
+			this.skipMirror(true);
+			const end = viewport.objectsByUuid.get(mod.bone);
+			const world = () => { this.refreshPose(); viewport.modelRoot.updateMatrixWorld(true); return end.getWorldQuaternion(new THREE.Quaternion()); };
+			const before = end && world();
+			this.$set(mod, 'freeEndRotation', on);
+			this.$delete(mod, 'endBaked');
+			if (on && !mod.enabled) this.$set(mod, 'endBaked', true); // desligado: os keyframes são convertidos ao ligar
+			if (!end) return;
+			const after = world();
+			if (!mod.enabled || !this.animation || before.angleTo(after) < 1e-3) return;
+			// A pose do tempo atual fica igual: o giro que os pais têm agora passa, fixo, para todos os keyframes do bone
+			const inv = this.project.invertAnimationAxes ? -1 : 1, base = end.userData.baseRotation;
+			const quat = (v) => rotationToQuat(v, base, inv, new THREE.Quaternion());
+			const animator = this.animation.animators.find(a => a.target === mod.bone);
+			const keys = animator ? animator.keyframes.filter(k => k.channel === 'rotation').sort((a, b) => a.time - b.time) : [];
+			if (keys.some(k => k.dataPoints.some(p => ['x', 'y', 'z'].some(c => isMolangText(p[c]))))) {
+				this.flash('A rotação de ' + this.boneNames[mod.bone] + ' tem Molang e não foi ajustada: confira a pose dela.');
+				return;
+			}
+			const now = quat(this.curveRotationAt(mod.bone, this.time) || [0, 0, 0]);
+			const fix = now.clone().multiply(after.invert()).multiply(before).multiply(now.clone().invert());
+			let ref = [0, 0, 0];
+			const moved = (v) => (ref = quatToRotation(fix.clone().multiply(quat(v)), base, inv, ref).map(round));
+			if (!keys.length) this.setKeyframe(mod.bone, 'rotation', 0, moved([0, 0, 0]));
+			for (const k of keys) k.dataPoints = k.dataPoints.map(p => { const [x, y, z] = moved([Number(p.x) || 0, Number(p.y) || 0, Number(p.z) || 0]); return { ...p, x, y, z }; });
+			this.refreshPose();
+		},
+		// Reescreve os keyframes de rotação do bone final (feitos sem o IK, com o giro dos pais) para a base do IK
+		// com a rotação solta: a mão fica virada para o mesmo lado. Chamar com o modificador ainda desligado
+		releaseEndRotation(mod, times) {
+			this.$delete(mod, 'endBaked');
+			const end = viewport.objectsByUuid.get(mod.bone);
+			if (!end || !this.animation || !endIsFree(mod)) return;
+			const own = this.animation.animators.find(a => a.target === mod.bone);
+			times = [...new Set([...(times || []), ...(own ? own.keyframes.filter(k => k.channel === 'rotation').map(k => k.time) : [])])].sort((a, b) => a - b);
+			const inv = this.project.invertAnimationAxes ? -1 : 1, list = [];
+			const p = prepareAnimation(this.animation, this.project.invertAnimationAxes);
+			p.rotationMode = this.rotationMode;
+			let changed = false;
+			for (const t of times) {
+				applyAnimation(p, t, viewport);
+				viewport.modelRoot.updateMatrixWorld(true);
+				const local = ikEndBase(viewport, mod, end).invert().multiply(end.getWorldQuaternion(new THREE.Quaternion()));
+				if (local.angleTo(end.quaternion) > 1e-3) changed = true;
+				const track = p.tracks.find(x => x.target === mod.bone);
+				const ref = list.length ? list[list.length - 1][1] : (track && sampleChannel(track.channels.rotation, t)) || [0, 0, 0];
+				list.push([t, quatToRotation(local, end.userData.baseRotation, inv, ref).map(round)]);
+			}
+			if (changed) for (const [t, v] of list) this.setKeyframe(mod.bone, 'rotation', t, v);
 		},
 		// Bones da cadeia (da raiz para o final, sem o bone final)
 		chainBones(mod) {
@@ -4118,7 +4176,7 @@ new Vue({
 			let result;
 			try { result = this.bakeCurrentAnimation(mods); } finally { this.layersOff = false; }
 			const { written, bones } = result;
-			for (const m of mods) m.enabled = false;
+			for (const m of mods) { if (endIsFree(m)) this.$set(m, 'endBaked', true); m.enabled = false; }
 			viewport.syncLocators();
 			// Alvo/pole selecionado sumiu com o modificador desligado: seleciona o bone
 			if (this.selection.some(id => { const o = viewport.objectsByUuid.get(id); return !o || o.visible === false; })) this.select(mods[0].bone);
@@ -4733,7 +4791,7 @@ new Vue({
 			this.gizmoCarry = null;
 			const sel = this.selectedBones.map(b => viewport.objectsByUuid.get(b)).filter(Boolean);
 			if (!sel.length) return;
-			const items = new Map();
+			const items = new Map(), ends = new Map();
 			for (const mod of this.modifiers) {
 				if ((mod.type !== 'ik' && mod.type !== 'lookat') || mod.enabled === false) continue;
 				const end = viewport.objectsByUuid.get(mod.bone);
@@ -4742,6 +4800,8 @@ new Vue({
 				for (let p = end.parent; p && !owner; p = p.parent) if (sel.includes(p)) owner = p.userData.uuid;
 				if (!owner) { const above = inputBones(viewport, mod.bone); const s = sel.find(o => o !== end && above.has(o.userData.uuid)); if (s) owner = s.userData.uuid; } // falso parente
 				if (!owner) continue;
+				// Mão/pé solto do giro dos pais: com Alt ele vai junto, então ganha keyframe de rotação
+				if (endIsFree(mod) && !sel.includes(end)) ends.set(mod.bone, { owner, mod, world: end.getWorldQuaternion(new THREE.Quaternion()), value: (this.curveRotationAt(mod.bone, this.time) || [0, 0, 0]).slice(), written: false });
 				for (const id of [mod.target, mod.poleTarget]) {
 					const loc = id && viewport.objectsByUuid.get(id);
 					if (loc && !items.has(id)) items.set(id, { owner, world: loc.getWorldPosition(new THREE.Vector3()) });
@@ -4749,7 +4809,7 @@ new Vue({
 			}
 			if (!items.size) return;
 			const owners = new Set([...items.values()].map(i => i.owner));
-			this.gizmoCarry = { items, owners, start: this.rawBoneMatrices(owners) };
+			this.gizmoCarry = { items, ends, owners, start: this.rawBoneMatrices(owners) };
 			if (prepared) applyAnimation(prepared, this.time, viewport);
 		},
 		// Matriz no mundo dos bones só com os keyframes (o IK não entra: é ele que vai seguir o alvo)
@@ -4775,6 +4835,18 @@ new Vue({
 				loc.parent.updateWorldMatrix(true, false);
 				loc.position.copy(loc.parent.worldToLocal(item.world.clone().applyMatrix4(m)));
 				edits.push({ bone: id, kf: this.setKeyframe(id, 'position', this.time, this.poseValues(loc, 'position').map(round)) });
+			}
+			const inv = this.project.invertAnimationAxes ? -1 : 1, rot = (m) => { const q = new THREE.Quaternion(); m.decompose(new THREE.Vector3(), q, new THREE.Vector3()); return q; };
+			for (const [bone, e] of c.ends) {
+				const turn = rot(now.get(e.owner)).multiply(rot(c.start.get(e.owner)).invert());
+				if (!e.written && turn.angleTo(new THREE.Quaternion()) < 1e-3) continue; // só andou: a rotação não muda
+				const influence = Math.max(0, Math.min(1, paramAt(viewport, e.mod, 'influence', this.time, 1)));
+				turn.copy(new THREE.Quaternion().slerp(turn, influence)); // o resto já vem dos pais
+				const base = viewport.objectsByUuid.get(bone).userData.baseRotation;
+				const local = rotationToQuat(e.value, base, inv, new THREE.Quaternion()).multiply(e.world.clone().invert()).multiply(turn).multiply(e.world);
+				e.last = quatToRotation(local, base, inv, e.last || e.value).map(round);
+				e.written = true;
+				edits.push({ bone, kf: this.setKeyframe(bone, 'rotation', this.time, e.last) });
 			}
 		},
 		// Modificador ativo que sobrescreve a rotação deste bone (física, cadeia do IK): o giro vira Ajuste
