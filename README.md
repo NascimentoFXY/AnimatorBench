@@ -5,6 +5,7 @@ Usa as mesmas tecnologias do Blockbench: **Electron**, **three.js** e **Vue 2**.
 
 ## Estado atual (v0.1.0)
 
+- **Player (Steve) pronto:** na tela inicial (**Animar** ou **Modelar**) ou no menu Arquivo, abre um modelo do player sem precisar de arquivo, com os mesmos bones, pivôs e UV do player do Minecraft Bedrock (`geometry.humanoid.custom`), incluindo a segunda camada da skin, a capa e os itens das mãos. Para usar outra skin 64x64, arraste o `.png` para a janela. O primeiro Salvar pergunta onde gravar.
 - Abre arquivos **.bbmodel** (cubos, meshes, grupos/bones, texturas embutidas, animações)
 - **Modelos genéricos e Bedrock:** abre .bbmodel/.abmodel de qualquer formato do Blockbench (Genérico, Bedrock Entity…); a convenção dos eixos dos keyframes de cada formato é respeitada ao editar, salvar e exportar
 - Abre **Bedrock .geo.json** (formato 1.12+ e o legado 1.8, com comentários no JSON). Dentro de um resource pack, a **textura** e as **animações** são encontradas sozinhas pela definição da entidade (entity/*.json → textures e animations); fora dele, procura um .png com o nome do modelo. Sem textura, **arraste um .png** para a janela. Localizadores e efeitos (som, partícula, timeline) são preservados. O projeto é salvo como .abmodel/.bbmodel (formato Bedrock Entity)
@@ -151,6 +152,7 @@ Na timeline, arrastar numa área vazia desenha uma caixa de seleção de keyfram
 
 - **Editor de curvas** (Ctrl+Tab ou o botão de curva na barra da timeline): valor × tempo de cada eixo (X vermelho, Y verde, Z azul) dos canais dos bones selecionados. Arraste um ponto para mudar tempo e valor (Shift trava o tempo, Ctrl trava o valor); caixa de seleção no fundo; roda = zoom no valor, Ctrl+roda = zoom no tempo, Shift+roda ou botão do meio/Alt+arrastar = mover a vista, **F** enquadra. Na lista à esquerda, clique nos eixos para esconder/mostrar e duplo clique num canal para ver só ele.
 - **Interpolação Bézier** (T, menu de interpolação ou "Bézier" no painel do keyframe): keyframes Bézier mostram alças no editor de curvas; arrastar uma alça move a outra junto (Alt solta). Sem alças editadas, a curva é um ease in/out. O .bbmodel guarda as alças (como o Blockbench); o .animation.json do Bedrock não tem Bézier, então esses trechos viram keyframes lineares a cada quadro só no arquivo exportado.
+- **Início e fim iguais** (caixa abaixo de *Loop: Repetir*, menu Animação ou Curvas): nas animações em loop, o primeiro e o último keyframe de cada canal andam juntos. Ao criar um keyframe, os das pontas entram sozinhos; mudar valor, interpolação ou curva de um muda o outro; se um sai do lugar, outro entra ali; excluir um exclui o par; e o do fim acompanha a duração. Ligar a opção fecha a animação aberta; nas outras, cada canal é fechado quando for editado. Bake não é alterado.
 - **Ciclos** (Animação ou menu da timeline → Curvas): **Fechar loop** copia o primeiro keyframe de cada canal para o fim; **Deslocar fase** empurra a animação dos bones selecionados N quadros dentro do loop (dá a volta no fim), para atrasar cauda/orelhas ou defasar um lado.
 - **Limpar canais** remove keyframes que a curva já reproduz (o movimento não muda); **Decimar** remove enquanto a curva se afastar menos que a tolerância; **Suavizar** aproxima os keyframes selecionados da média dos vizinhos. Valem para os keyframes selecionados, senão para os bones selecionados, senão para tudo.
 - **Marcadores e intervalo de preview**: ver atalhos M e P. Os marcadores e o intervalo ficam na animação (salvos no .abmodel) e aparecem também no editor de curvas.
@@ -234,6 +236,7 @@ Gera em `dist/`: `AnimatorBench-<versão>-portable.exe` e `AnimatorBench-<versã
 | `bootstrap.js` · `updater.js` | Entrada do executável e atualização automática pela branch main |
 | `js/stylegen.js` | Skill de estilo: analisa as animações da pasta de referência e gera o SKILL.md do Claude |
 | `js/graph.js` | Editor de curvas (Bézier) |
+| `js/player.js` | Modelo do player (Steve) que vem com o app |
 | `js/gif.js` | Codificador de GIF animado |
 | `assets/icon.svg` · `assets/logo.svg` | Ícone e logo (vetor). `icon-app.svg` é o ícone sobre o bloco escuro, usado na janela, no .exe e no instalador (`icon.png` / `icon.ico` gerados a partir dele) |
 | `examples/` | Modelos de teste |

@@ -3,6 +3,7 @@ import Vue from 'vue';
 import * as THREE from 'three';
 import { Viewport } from './viewport.js';
 import { loadModelFile, countElements, uuid, serializeProject } from './formats.js';
+import { playerFile } from './player.js';
 import { parseBedrockAnimations, toBedrockAnimationFile } from './bedrock.js';
 import { prepareAnimation, applyAnimation, advanceTime, sampleChannel, bezierHandles, quatToRotation, rotationToQuat, eulerSlerpError, slerpRotationValues } from './animation.js';
 import GraphPanel from './graph.js';
@@ -43,6 +44,9 @@ let undoStack = [];
 // Espelhamento automático de tudo: como estavam os keyframes antes da edição atual (tirado no pushUndo)
 // { anim, keys: Map(bone -> keyframes), seen: Map(bone -> assinatura já espelhada), out: Map(outro lado -> assinatura gravada) }
 let mirrorBase = null;
+// Loop com início e fim iguais: keyframes antes da edição atual (tirado no pushUndo)
+// { anim, length, chans: Map(alvo|canal -> { was: keyframes antes, sig, length, made, dir, out }) }
+let loopBase = null;
 const mirrorKeys = (animator) => (animator ? animator.keyframes.filter(k => MIRROR_CHANNELS.includes(k.channel)) : []);
 const mirrorKeySig = (k) => JSON.stringify([k.channel, Math.round(k.time * 1e4), k.interpolation, k.dataPoints, k.bezier || null]);
 const mirrorSig = (keys) => keys.map(mirrorKeySig).sort().join('|');
@@ -98,6 +102,7 @@ Vue.component('outliner-node', {
 });
 
 const round = (n) => Math.round(n * 10000) / 10000;
+const LOOP_CHANNEL = /^(rotation|position|scale|adjust|param:.+)$/;
 const MIRROR_CHANNELS = ['rotation', 'position', 'scale', 'adjust'];
 // Valor com o sinal trocado; Molang vira -(expr), e -(expr) volta a ser expr
 function negateValue(v) {
@@ -285,6 +290,7 @@ new Vue({
 		autoMirror: settings.autoMirror !== false,
 		// Defasagem do espelhamento (como o "Phase Offset" do Blockbench): off, half (180°) ou custom (%)
 		mirrorAuto: ['all', 'after', 'before'].includes(settings.mirrorAuto) ? settings.mirrorAuto : 'off', // troca o outro lado a cada edição
+		loopEnds: !!settings.loopEnds, // em loop, o primeiro e o último keyframe de cada canal andam juntos
 		mirrorPhaseMode: ['off', 'half', 'custom'].includes(settings.mirrorPhaseMode) ? settings.mirrorPhaseMode : 'off',
 		mirrorPhaseCustom: Number.isFinite(settings.mirrorPhaseCustom) ? settings.mirrorPhaseCustom : 25,
 		// Interpolação dos keyframes novos (o dropdown da barra da timeline muda isto quando nada está selecionado)
@@ -592,7 +598,7 @@ new Vue({
 			const hasGroups = hasProject && this.project.outliner.some(n => n.kind === 'group');
 			return [
 				{ id: 'file', label: 'Arquivo', items: [
-					item('new_tab'), item('open_model', 'Abrir modelo…'), item('close_tab'), sep,
+					item('new_tab'), item('open_model', 'Abrir modelo…'), item('open_player', 'Player (Steve): animar'), item('open_player_model', 'Player (Steve): modelar'), item('close_tab'), sep,
 					item('save', null, hasProject), item('save_as', 'Salvar como…', hasProject), item('export_bbmodel', 'Exportar .bbmodel (com bake)…', hasProject), item('export_bedrock_animations', 'Exportar animações Bedrock (.animation.json)…', hasProject && this.project.animations.length > 0), sep,
 					item('import_from_model', 'Importar animações de outro modelo…', hasProject), item('export_video', 'Exportar vídeo / GIF…', !!this.animation), item('export_controller', 'Exportar animation controller…', hasProject && this.project.animations.length > 0), item('validate', 'Validar para o Minecraft', hasProject), sep,
 					item('pick_style_folder', this.styleFolder ? 'Trocar pasta de referência do estilo…' : 'Pasta de referência do estilo…'), item('update_style_skill', 'Atualizar skill de estilo', !!this.styleFolder && !this.styleBusy), sep,
@@ -636,7 +642,7 @@ new Vue({
 					item('bake_rotations', null, !!this.animation),
 					item('bake_modifiers', null, !!this.animation && this.modifiers.some(m => m.enabled)), sep,
 					item('breakdown', 'Intermediária (breakdowner)', !!this.animation && this.selectedBones.length > 0), item('set_bezier', 'Interpolação Bézier', this.selectedKeyframes.length > 0),
-					item('close_loop', null, !!this.animation), item('phase_shift', 'Ciclo: deslocar fase…', !!this.animation),
+					item('toggle_loop_ends', (this.loopEnds ? '✓ ' : '') + 'Loop: manter início e fim iguais'), item('close_loop', null, !!this.animation), item('phase_shift', 'Ciclo: deslocar fase…', !!this.animation),
 					item('clean_channels', null, !!this.animation), item('decimate', 'Decimar keyframes…', !!this.animation), item('smooth_keys', 'Suavizar keyframes…', this.selectedKeyframes.length > 2),
 					item('add_marker', null, !!this.animation), item('set_preview_range', 'Intervalo de preview', !!this.animation), item('clear_preview_range', null, !!(this.animation && this.animation.previewRange)),
 					item('reverse_keys', 'Inverter trecho', this.selectedKeyframes.length > 1), item('toggle_pin', 'Fixar bones no topo da timeline', this.selectedBones.length > 0),
@@ -720,6 +726,7 @@ new Vue({
 		showHitboxes() { this.saveSettings(); this.syncHitboxes(); },
 		autoMirror() { this.saveSettings(); },
 		mirrorAuto() { mirrorBase = null; this.saveSettings(); },
+		loopEnds() { this.saveSettings(); },
 		mirrorPhaseMode() { mirrorBase = null; this.saveSettings(); },
 		mirrorPhaseCustom() { mirrorBase = null; this.saveSettings(); },
 		defaultInterpolation() { this.saveSettings(); },
@@ -870,6 +877,8 @@ new Vue({
 				toggle_modeling: () => this.setModeling(!this.modeling),
 				new_tab: () => this.newTab(),
 				open_model: () => this.openDialog(),
+				open_player: () => this.openPlayer(false),
+				open_player_model: () => this.openPlayer(true),
 				save: () => this.saveProject('save'),
 				save_as: () => this.saveProject('save_as'),
 				export_bbmodel: () => this.saveProject('export_bbmodel'),
@@ -978,6 +987,7 @@ new Vue({
 				set_preview_range: () => this.animation && this.previewFromSelection(),
 				clear_preview_range: () => this.clearPreviewRange(),
 				close_loop: () => this.closeLoop(),
+				toggle_loop_ends: () => this.setLoopEnds(!this.loopEnds),
 				phase_shift: () => this.askPhaseShift(),
 				clean_channels: () => this.cleanChannels(),
 				decimate: () => this.askDecimate(),
@@ -1051,7 +1061,7 @@ new Vue({
 			try {
 				localStorage.setItem(SETTINGS_KEY, JSON.stringify({
 					rotationSnap: this.rotationSnap, positionSnap: this.positionSnap,
-					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorAuto: this.mirrorAuto, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, showGround: this.showGround, timelineLimit: this.timelineLimit, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance, modelSnap: this.modelSnap, modelKeep: this.modelKeep,
+					space: this.space, openLastOnStart: this.openLastOnStart, autoMirror: this.autoMirror, mirrorAuto: this.mirrorAuto, loopEnds: this.loopEnds, mirrorPhaseMode: this.mirrorPhaseMode, mirrorPhaseCustom: this.mirrorPhaseCustom, defaultInterpolation: this.defaultInterpolation, confirmUnsaved: this.confirmUnsaved, autosaveMinutes: this.autosaveMinutes, rotationMode: this.rotationMode, showHitboxes: this.showHitboxes, showControls: this.showControls, showLimitFans: this.showLimitFans, showGround: this.showGround, timelineLimit: this.timelineLimit, styleFolder: this.styleFolder, styleAutoUpdate: this.styleAutoUpdate, propsTab: this.propsTab, ctxLast: this.ctxLast, bakeTolerance: this.bakeTolerance, modelSnap: this.modelSnap, modelKeep: this.modelKeep,
 					panelSizes: this.panelSizes, paletteRecent: this.paletteRecent, timelineView: this.timelineView,
 				}));
 			} catch (e) { /* ignora */ }
@@ -1158,7 +1168,7 @@ new Vue({
 			let session = null;
 			try {
 				this.saveTabState();
-				const tabs = this.tabs.filter(t => t.project && t.project.path).map(t => ({ path: t.project.path, ids: outlinerIds(t.project),
+				const tabs = this.tabs.filter(t => t.project && (t.project.path || t.project.builtin)).map(t => ({ path: t.project.path, builtin: t.project.builtin, ids: outlinerIds(t.project),
 					state: JSON.stringify({ animations: t.project.animations, active: t.state.activeAnimation, bones: t.state.timelineBones || [], hitboxes: t.project.hitboxes || {}, controls: t.project.controls || {}, modelData: modelData(t.project) }) }));
 				const ids = this.project ? outlinerIds(this.project) : [];
 				session = JSON.stringify({ tabs, active: this.activeTab, time: this.time,
@@ -1182,7 +1192,7 @@ new Vue({
 			try {
 				const session = JSON.parse(raw);
 				for (const t of session.tabs) {
-					const file = await bridge.devRead(t.path);
+					const file = t.path ? await bridge.devRead(t.path) : playerFile();
 					if (!file) continue;
 					await this.openFile(file);
 					if (!this.project || this.project.path !== t.path) continue;
@@ -1323,15 +1333,23 @@ new Vue({
 			bridge.openModelDialog();
 		},
 		// opts.replace: recarrega na aba atual (arquivo alterado no disco)
+		// Modelo do player que vem com o app, sempre numa aba própria. modeling: já abre no modo Modelar
+		async openPlayer(modeling) {
+			if (this.loading) return;
+			await this.setModeling(false);
+			await this.openFile(playerFile());
+			if (this.project && this.project.builtin === 'player' && modeling) await this.setModeling(true);
+		},
 		async openFile(file, opts = {}) {
 			await this.whenSaved();
 			// Se o arquivo já está aberto em outra aba, apenas troca para ela
-			const existing = opts.replace ? -1 : this.tabs.findIndex((t, i) => (i === this.activeTab ? this.project : t.project)?.path === file.path);
+			const existing = opts.replace || !file.path ? -1 : this.tabs.findIndex((t, i) => (i === this.activeTab ? this.project : t.project)?.path === file.path);
 			if (existing >= 0) { await this.switchTab(existing); return; }
 			this.loading = true;
 			this.error = null;
 			try {
 				const project = await loadModelFile(file, bridge);
+				if (file.builtin) project.builtin = file.builtin;
 				// .animation.json do Bedrock: entra no projeto aberto
 				if (project.kind === 'bedrock_animations') { this.importBedrockAnimations(project); return; }
 				this.saveTabState();
@@ -1489,7 +1507,7 @@ new Vue({
 					A('add_keyframe', null, !!bone), A('add_keyframe_column', 'Adicionar coluna de keyframes'), A('select_keyframe_column', 'Selecionar coluna de keyframes', anim), sep,
 					...keyItems, sep,
 					A('flip_x', 'Virar X', keys), A('flip_y', 'Virar Y', keys), A('flip_z', 'Virar Z', keys), A('mirror_selected', 'Espelhar para o outro lado', keys), sep,
-					{ id: 'curves', label: 'Curvas', children: [A('clean_channels', 'Limpar canais', anim), A('decimate', 'Decimar…', anim), A('smooth_keys', 'Suavizar…', this.selectedKeyframes.length > 2), A('close_loop', 'Fechar loop', anim), A('phase_shift', 'Deslocar fase…', anim)] },
+					{ id: 'curves', label: 'Curvas', children: [A('clean_channels', 'Limpar canais', anim), A('decimate', 'Decimar…', anim), A('smooth_keys', 'Suavizar…', this.selectedKeyframes.length > 2), A('close_loop', 'Fechar loop', anim), A('toggle_loop_ends', (this.loopEnds ? '✓ ' : '') + 'Manter início e fim iguais'), A('phase_shift', 'Deslocar fase…', anim)] },
 					A('add_marker', 'Adicionar marcador', anim), A('set_preview_range', 'Intervalo de preview', anim), A('reverse_keys', 'Inverter trecho', this.selectedKeyframes.length > 1), sep,
 					A('select_all', 'Selecionar todos', anim), A('invert_selection', 'Inverter seleção', anim), sep,
 					A('timeline_show_all', 'Mostrar todos os bones com keyframes'), A('timeline_hide_all', 'Esconder todos os bones'),
@@ -2188,6 +2206,7 @@ new Vue({
 			this.project.modifiers = list;
 		},
 		refreshPose() {
+			this.syncLoop();
 			this.syncMirror();
 			this.bindModifiers();
 			prepared = this.animation ? prepareAnimation(this.animation, this.project.invertAnimationAxes) : null;
@@ -2469,12 +2488,18 @@ new Vue({
 		// Nova duração, nunca antes do último keyframe (nada fica fora do intervalo)
 		setAnimationLength(t) {
 			if (!this.animation) return;
+			const fps = this.animation.snapping || 24, L = this.animation.length, near = (a, b) => Math.abs(a - b) < 2e-3;
+			// Início e fim iguais: o keyframe do fim acompanha a duração, então não a segura
+			const tied = this.loopEnds && loopBase && this.animation.loop === 'loop';
 			let last = 0;
-			for (const a of this.animation.animators) for (const kf of a.keyframes) last = Math.max(last, kf.time);
-			const fps = this.animation.snapping || 24;
+			for (const a of this.animation.animators) for (const kf of a.keyframes) {
+				const pair = tied && near(kf.time, L) && a.keyframes.some(k => k.channel === kf.channel && near(k.time, 0));
+				last = Math.max(last, pair ? 0 : tied ? kf.time + 1 / fps : kf.time);
+			}
 			const min = Math.max(last, 1 / fps);
 			const v = Math.max(min, this.snapTime(Math.max(0, Number(t) || 0)));
 			this.animation.length = round(v);
+			this.syncLoop();
 			if (this.time > this.animation.length) this.seek(this.animation.length);
 		},
 		// Virar (espelhar) keyframes no eixo: posição inverte o próprio eixo; rotação/ajuste invertem os
@@ -2909,7 +2934,98 @@ new Vue({
 			mirrorBase = { anim: this.animation ? this.animation.uuid : null, keys, seen: new Map(), out: new Map() };
 		},
 		// Operações que já cuidam dos dois lados, ou que não são edição de keyframes (bake)
-		skipMirror() { mirrorBase = null; },
+		skipMirror(bake) { mirrorBase = null; if (bake) loopBase = null; },
+		// ---------------- Loop com início e fim iguais ----------------
+		markLoop() {
+			loopBase = null;
+			if (!this.loopEnds || this.modeling) return;
+			const chans = new Map(), anim = this.animation;
+			for (const a of anim ? anim.animators : []) for (const k of a.keyframes) {
+				if (!k.dataPoints || !k.dataPoints.length || !LOOP_CHANNEL.test(k.channel)) continue;
+				const id = a.target + '|' + k.channel;
+				if (!chans.has(id)) chans.set(id, { was: [] });
+				chans.get(id).was.push(JSON.parse(JSON.stringify(k)));
+			}
+			for (const st of chans.values()) st.sig = mirrorSig(st.was);
+			loopBase = { anim: anim ? anim.uuid : null, length: anim ? anim.length : 0, chans };
+		},
+		// Chamado a cada mudança da pose: em cada canal editado, o keyframe do início e o do fim ficam iguais (vale o
+		// que foi mexido). Se um deles sai do lugar, entra outro ali; excluir um exclui o par. all: todos os canais.
+		// Devolve quantos canais mudaram
+		syncLoop(all = false) {
+			const base = loopBase, anim = this.animation;
+			if (!base || !anim || base.anim !== anim.uuid || !this.loopEnds || anim.loop !== 'loop' || !(anim.length > 0)) return 0;
+			const L = anim.length, near = (a, b) => Math.abs(a - b) < 2e-3, copy = (v) => JSON.parse(JSON.stringify(v));
+			const body = (k) => JSON.stringify([k.interpolation, k.dataPoints, k.bezier || null]);
+			let count = 0;
+			for (const animator of anim.animators) {
+				if (mirrorBase && mirrorBase.out.has(animator.target)) continue; // é o espelho do outro lado, que já emenda
+				const groups = new Map();
+				for (const k of animator.keyframes) if (k.dataPoints && k.dataPoints.length && LOOP_CHANNEL.test(k.channel)) { if (!groups.has(k.channel)) groups.set(k.channel, []); groups.get(k.channel).push(k); }
+				for (const [channel, found] of groups) {
+					const id = animator.target + '|' + channel;
+					let st = base.chans.get(id);
+					if (!st) base.chans.set(id, st = { was: [], sig: '' });
+					if (st.length === undefined) st.length = base.length;
+					const sig = mirrorSig(found);
+					if (!all && sig === st.sig && near(L, st.length)) continue;
+					// Recomeça sem o keyframe criado no passo anterior do arraste
+					let list = found.filter(k => k.uuid !== st.made);
+					const at = (l, t) => l.find(k => near(k.time, t)), alive = (k) => k && list.some(x => x.uuid === k.uuid);
+					const a0 = at(st.was, 0), z0 = at(st.was, base.length);
+					// A duração mudou: o keyframe do fim acompanha
+					if (!near(L, st.length) && a0 && z0 && !at(list, L)) { const k = list.find(x => x.uuid === z0.uuid && near(x.time, st.length)); if (k) k.time = L; }
+					let a = at(list, 0), z = at(list, L);
+					const add = (src, time) => { const k = { ...copy(src), uuid: (st.made = st.made || uuid()), time }; list.push(k); return k; };
+					if (!a && !z) {
+						const kfs = list.filter(k => k.time < L).sort((p, q) => p.time - q.time), deleted = (a0 && !alive(a0)) || (z0 && !alive(z0));
+						if (kfs.length && !deleted) {
+							// Valor no meio do caminho entre o último e o primeiro, dando a volta no loop
+							const p = kfs[kfs.length - 1], q = kfs[0], f = (L - p.time) / (L - p.time + q.time), k = copy(q);
+							const u = p.dataPoints[p.dataPoints.length - 1], w = q.dataPoints[0];
+							const v = ['x', 'y', 'z'].map(c => { const m = Number(u[c]), n = Number(w[c]); return Number.isFinite(m) && Number.isFinite(n) ? round(m + (n - m) * f) : w[c]; });
+							k.dataPoints = [{ x: v[0], y: v[1], z: v[2] }];
+							if (k.interpolation === 'bezier') { k.interpolation = 'linear'; delete k.bezier; }
+							a = { ...k, uuid: uuid(), time: 0 };
+							list.push(a);
+							z = add(a, L);
+						}
+					} else if (!a || !z) {
+						const lost = a ? z0 : a0, left = a || z;
+						if (lost && !alive(lost) && !all) list = list.filter(k => k !== left || !st.was.some(x => x.uuid === k.uuid)); // excluiu um: vai o par
+						else if (a) z = add(a, L); else a = add(z, 0);
+					} else if (body(a) !== body(z)) {
+						const out = st.out || {}, moved = (k, old, last) => (last ? body(k) !== last : !old || body(k) !== body(old));
+						const ca = moved(a, a0, out.a), cz = moved(z, z0, out.z);
+						st.dir = ca ? 'a' : cz ? 'z' : st.dir || 'a';
+						const [from, to] = st.dir === 'a' ? [a, z] : [z, a];
+						to.interpolation = from.interpolation;
+						to.dataPoints = copy(from.dataPoints);
+						if (from.bezier) to.bezier = copy(from.bezier); else delete to.bezier;
+					}
+					if (a && z) st.out = { a: body(a), z: body(z) };
+					st.length = L;
+					st.sig = mirrorSig(list);
+					if (st.sig === sig) continue;
+					count++;
+					const kept = new Set(list), had = new Set(found);
+					animator.keyframes = animator.keyframes.filter(k => !had.has(k) || kept.has(k)).concat(list.filter(k => !had.has(k)));
+				}
+			}
+			return count;
+		},
+		// Liga ou desliga. Ao ligar numa animação em loop, os canais dela já ficam fechados
+		setLoopEnds(on) {
+			this.loopEnds = !!on;
+			if (!on) { loopBase = null; this.flash('Início e fim do loop independentes.', 'info'); return; }
+			const anim = this.animation;
+			if (!anim || anim.loop !== 'loop' || this.modeling) { this.flash('Nas animações em loop, o primeiro e o último keyframe vão andar juntos.', 'info'); return; }
+			this.pushUndo('Início e fim do loop iguais');
+			const n = this.syncLoop(true);
+			this.refreshPose();
+			if (!n) this.dropEmptyUndo();
+			this.flash('Início e fim do loop iguais: mexer em um muda o outro.' + (n ? ' ' + n + ' canal(is) foram fechados (Ctrl+Z desfaz).' : ''), 'info');
+		},
 		// Chamado a cada mudança da pose. Parte sempre de como o outro lado era no começo da edição: arrastar não acumula keyframes
 		syncMirror() {
 			const base = mirrorBase, anim = this.animation;
@@ -3170,6 +3286,7 @@ new Vue({
 			if (this.animation) return;
 			this.createAnimation(false);
 			if (mirrorBase && this.animation) mirrorBase.anim = this.animation.uuid;
+			if (loopBase && this.animation) Object.assign(loopBase, { anim: this.animation.uuid, length: this.animation.length });
 		},
 		// Coluna de keyframes no tempo atual em todos os bones visíveis da timeline: grava os canais que
 		// cada um já mostra (bone ainda sem keyframes: posição, rotação e escala)
@@ -3378,7 +3495,7 @@ new Vue({
 			const tolerance = 1; // graus
 			const onlySelected = this.selectedKeyframes.length > 1 ? new Set(this.selectedKeyframes) : null;
 			this.pushUndo();
-			this.skipMirror();
+			this.skipMirror(true);
 			let inserted = 0;
 			for (const animator of this.animation.animators) {
 				const obj = viewport.objectsByUuid.get(animator.target);
@@ -3880,7 +3997,7 @@ new Vue({
 			if (!this.animation) { this.flash('Selecione uma animação para cozinhar.'); return; }
 			this.playing = false;
 			this.pushUndo();
-			this.skipMirror();
+			this.skipMirror(true);
 			this.layersOff = true;
 			this.refreshPose();
 			let result;
@@ -4765,9 +4882,10 @@ new Vue({
 			redoLabels = [];
 			this.updateUndoState();
 			this.markMirror();
+			this.markLoop();
 		},
 		restore(state) {
-			mirrorBase = null;
+			mirrorBase = loopBase = null;
 			const data = JSON.parse(state);
 			this.project.animations = data.animations;
 			// Modelo: por revisão no histórico; inteiro na recuperação e na recarga ao vivo

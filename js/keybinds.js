@@ -2,6 +2,8 @@
 export const ACTIONS = [
 	{ id: 'new_tab', label: 'Nova aba', category: 'Arquivo', default: 'Ctrl+T' },
 	{ id: 'open_model', label: 'Abrir modelo', category: 'Arquivo', default: 'Ctrl+O' },
+	{ id: 'open_player', label: 'Abrir o modelo do player (Steve) para animar', category: 'Arquivo', default: '' },
+	{ id: 'open_player_model', label: 'Abrir o modelo do player (Steve) para modelar', category: 'Arquivo', default: '' },
 	{ id: 'close_tab', label: 'Fechar aba', category: 'Arquivo', default: 'Ctrl+W' },
 	{ id: 'save', label: 'Salvar', category: 'Arquivo', default: 'Ctrl+S' },
 	{ id: 'save_as', label: 'Salvar como (.abmodel / .bbmodel)', category: 'Arquivo', default: 'Ctrl+Shift+S' },
@@ -105,6 +107,7 @@ export const ACTIONS = [
 	{ id: 'next_marker', label: 'Ir para o próximo marcador', category: 'Animação', default: 'Alt+ArrowRight' },
 	{ id: 'set_preview_range', label: 'Intervalo de preview (keyframes selecionados ou entre marcadores)', category: 'Animação', default: 'P' },
 	{ id: 'clear_preview_range', label: 'Limpar intervalo de preview', category: 'Animação', default: 'Alt+P' },
+	{ id: 'toggle_loop_ends', label: 'Loop: manter o primeiro e o último keyframe iguais', category: 'Animação', default: '' },
 	{ id: 'close_loop', label: 'Ciclo: fechar loop (fim = início)', category: 'Animação', default: '' },
 	{ id: 'phase_shift', label: 'Ciclo: deslocar fase', category: 'Animação', default: '' },
 	{ id: 'clean_channels', label: 'Limpar canais (remove keyframes redundantes)', category: 'Animação', default: '' },

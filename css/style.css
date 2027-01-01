@@ -346,6 +346,10 @@ canvas.grabbing { cursor: move; }
 .home-list .r-date { color: var(--text-dim); font-size: 12px; max-width: calc(100% - 24px); text-align: center; }
 .home-list .r-remove { visibility: hidden; color: var(--text-dim); padding: 0 4px; }
 .home-list li:hover .r-remove { visibility: visible; }
+.home-player { display: flex; align-items: center; gap: 8px; }
+.home-player span { margin-right: auto; color: var(--text-dim); }
+.start-card .home-player { justify-content: center; margin-top: 14px; }
+.start-card .home-player span { margin-right: 4px; }
 .home-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .home-foot label { display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 12px; }
 .overlay.start .home-card { pointer-events: auto; }
@@ -892,3 +896,5 @@ body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select:
 .toolbar > .badge { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-align { display: flex; gap: 6px; }
 .model-align .tool { flex: 1 1 0; white-space: nowrap; }
+.form label.check { display: flex; align-items: center; justify-content: flex-start; gap: 8px; cursor: pointer; }
+.form label.check input { width: auto; flex: none; margin: 0; }

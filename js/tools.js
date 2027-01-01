@@ -8,6 +8,7 @@ import { prepareAnimation, applyAnimation, sampleChannel } from './animation.js'
 import { ACTIONS, formatCombo } from './keybinds.js';
 import { modelData } from './modeling.js';
 import { loadModelFile, uuid } from './formats.js';
+import { playerFile } from './player.js';
 import { limbTip, ikEffectorLocal, MODIFIER_TYPES } from './modifiers.js';
 import { encodeGif } from './gif.js';
 
@@ -655,7 +656,7 @@ export const toolMethods = {
 		for (const a of this.animation.animators) if (chain.has(a.target)) for (const k of a.keyframes) if (k.channel === 'rotation' || k.channel === 'position') times.add(round(k.time));
 		this.playing = false;
 		this.pushUndo('FK → IK');
-		this.skipMirror();
+		this.skipMirror(true);
 		const was = mod.enabled;
 		mod.enabled = false;
 		v.syncLocators();
@@ -1242,7 +1243,7 @@ Object.assign(toolMethods, {
 		if (!layer || !base) return;
 		this.playing = false;
 		this.pushUndo('Achatar camada de ajuste');
-		this.skipMirror();
+		this.skipMirror(true);
 		let n = 0;
 		for (const la of layer.animators) {
 			if (this.boneNames[la.target] === undefined) continue;
@@ -1389,10 +1390,10 @@ Object.assign(toolMethods, {
 				const p = this.tabProject(i), st = this.tabs[i].state || {};
 				const active = i === this.activeTab ? this.activeAnimation : st.activeAnimation;
 				const bones = i === this.activeTab ? this.timelineBones : st.timelineBones || [];
-				return { path: p.path, name: p.name, ids: outlinerIds(p),
+				return { path: p.path, builtin: p.builtin, name: p.name, ids: outlinerIds(p),
 					state: JSON.stringify({ animations: p.animations, active, bones, hitboxes: p.hitboxes || {}, controls: p.controls || {}, modelData: modelData(p) }),
 					extras: { selectionSets: p.selectionSets || [], poses: p.poses || [], pinnedBones: p.pinnedBones || [] } };
-			}).filter(t => t.path);
+			}).filter(t => t.path || t.builtin);
 			if (!tabs.length) return;
 			ctx.bridge.recoverySave(JSON.stringify({ time: Date.now(), tabs }));
 			this.recoveryWritten = true;
@@ -1409,10 +1410,10 @@ Object.assign(toolMethods, {
 		if (!data) return;
 		let n = 0;
 		for (const t of data.tabs) {
-			const file = await ctx.bridge.recoveryRead(t.path);
+			const file = t.path ? await ctx.bridge.recoveryRead(t.path) : playerFile();
 			if (!file) continue;
 			await this.openFile(file);
-			if (!this.project || !samePath(this.project.path, t.path)) continue;
+			if (!this.project || (t.path ? !samePath(this.project.path, t.path) : this.project.builtin !== t.builtin)) continue;
 			const now = outlinerIds(this.project);
 			let state = t.state;
 			if (!JSON.parse(state).modelData) (t.ids || []).forEach((old, i) => { if (now[i] && old !== now[i]) state = state.split(old).join(now[i]); });

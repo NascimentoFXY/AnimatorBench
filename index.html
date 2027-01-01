@@ -219,11 +219,21 @@
 					<img class="logo-full" src="assets/logo.svg" alt="AnimatorBench" draggable="false">
 					<p>Editor de animações para modelos low-poly.</p>
 					<button class="primary" @click="openDialog">Abrir modelo…</button>
+					<div class="home-player" title="Modelo do player que vem com o app, com a skin 64x64. Para usar outra skin, arraste o .png dela para a janela">
+						<span>Player (Steve)</span>
+						<button class="tool" @click="openPlayer(false)">Animar</button>
+						<button class="tool" @click="openPlayer(true)">Modelar</button>
+					</div>
 					<p class="hint">ou arraste um <b>.abmodel</b>, <b>.bbmodel</b> (genérico ou Bedrock), <b>.geo.json</b> ou modelo Java <b>.json</b> para a janela</p>
 					<label class="open-last"><input type="checkbox" v-model="openLastOnStart"> Abrir o último modelo ao iniciar</label>
 				</div>
 				<div class="home-card" v-else>
 					<img class="logo-full home-logo" src="assets/logo.svg" alt="AnimatorBench" draggable="false">
+					<div class="home-player" title="Modelo do player que vem com o app, com a skin 64x64. Para usar outra skin, arraste o .png dela para a janela">
+						<span>Player (Steve)</span>
+						<button class="tool" @click="openPlayer(false)">Animar</button>
+						<button class="tool" @click="openPlayer(true)">Modelar</button>
+					</div>
 					<div class="home-head">
 						<h2>Recentes</h2>
 						<button class="primary" @click="openDialog">Abrir modelo…</button>
@@ -426,6 +436,7 @@
 								<option value="hold">Manter no fim</option>
 							</select>
 						</label>
+						<label class="check" v-if="animation.loop === 'loop'" title="Em cada canal editado, o primeiro e o último keyframe ficam iguais: mexer em um muda o outro, e o que faltar é criado. Vale para todas as animações em loop"><input type="checkbox" :checked="loopEnds" @change="setLoopEnds($event.target.checked)"> Início e fim iguais</label>
 						<label>Snapping (fps)<input type="number" min="1" step="1" :value="animation.snapping" @change="editAnimation('snapping', $event.target.value)"></label>
 					</div>
 					<div class="layer-box" v-if="additiveBase">
