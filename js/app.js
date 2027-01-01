@@ -277,6 +277,8 @@ new Vue({
 		time: 0,
 		timelineBones: [],
 		timelineLimit: Number(settings.timelineLimit) || 0, // elementos visíveis na timeline: 0 = todos, -1 = só o selecionado, N = até N
+		timelineFilter: '', // keyframes visíveis na timeline: '' = todos, 'mods' = só os de modificadores, ou um canal ('param:influence', 'adjust')
+		filterHidden: [], // linhas escondidas com o × enquanto o filtro está ligado (trocar o filtro as traz de volta)
 		timelineRecent: [], // últimos bones selecionados (o mais recente primeiro): quem fica quando há limite
 		hiddenModRows: [], // linhas de modificador escondidas com o × (voltam com "Mostrar todos" ou ao animar o parâmetro)
 		// interface
@@ -531,7 +533,56 @@ new Vue({
 			if (this.timelineLimit > 0 && !list.includes(this.timelineLimit)) list.push(this.timelineLimit);
 			return list.sort((a, b) => a - b);
 		},
+		// Canais de modificador com keyframes nesta animação (opções do filtro), com a quantidade de keyframes
+		timelineFilterOptions() {
+			const mods = new Map(this.modifiers.map(m => [m.uuid, m]));
+			const count = new Map();
+			for (const a of (this.animation ? this.animation.animators : [])) {
+				const mod = mods.get(a.target);
+				const params = mod ? ANIMATABLE_PARAMS[mod.type] || [] : [];
+				for (const k of a.keyframes) {
+					const ok = k.channel === 'adjust' ? this.boneNames[a.target] !== undefined : k.channel.startsWith('param:') && params.includes(k.channel.slice(6));
+					if (ok) count.set(k.channel, (count.get(k.channel) || 0) + 1);
+				}
+			}
+			if (this.timelineFilter && this.timelineFilter !== 'mods' && !count.has(this.timelineFilter)) count.set(this.timelineFilter, 0);
+			const order = Object.keys(CHANNEL_LABELS);
+			const pos = (ch) => ch === 'adjust' ? 1e9 : order.indexOf(ch);
+			return [...count].map(([id, n]) => ({ id, n, label: CHANNEL_LABELS[id] || id })).sort((a, b) => pos(a.id) - pos(b.id));
+		},
+		// Linhas com o filtro de modificadores: todos os da animação, mesmo os de bones que não estão na timeline
+		filteredRows() {
+			const filter = this.timelineFilter;
+			if (!filter || !this.animation) return [];
+			const wanted = (ch) => filter === 'mods' || ch === filter;
+			const animators = new Map(this.animation.animators.map(a => [a.target, a]));
+			const channelsOf = (id, list) => { const a = animators.get(id); return a ? list.filter(ch => wanted(ch) && a.keyframes.some(k => k.channel === ch)) : []; };
+			let rows = [];
+			for (const { uuid: id, name } of this.boneList) {
+				const channels = channelsOf(id, ['adjust']);
+				if (channels.length) rows.push({ target: id, name, modifier: false, animator: animators.get(id), channels, bone: id });
+			}
+			for (const mod of this.modifiers) {
+				const channels = channelsOf(mod.uuid, (ANIMATABLE_PARAMS[mod.type] || []).map(p => 'param:' + p));
+				if (channels.length) rows.push({ target: mod.uuid, name: mod.name, modifier: true, modType: mod.type, animator: animators.get(mod.uuid), channels, bone: mod.bone, boneName: this.boneNames[mod.bone] });
+			}
+			rows = rows.filter(r => !this.filterHidden.includes(r.target));
+			if (this.timelineLimit < 0 && this.selectedBones.length) rows = rows.filter(r => this.selectedBones.includes(r.bone));
+			if (this.timelineLimit > 0) {
+				const rank = (r) => { const i = this.timelineRecent.indexOf(r.bone); return i < 0 ? 1e9 : i; };
+				rows = rows.slice().sort((a, b) => rank(a) - rank(b)).slice(0, this.timelineLimit);
+			}
+			const order = new Map(this.boneList.map((b, i) => [b.uuid, i]));
+			const pos = (r) => order.has(r.bone) ? order.get(r.bone) : 1e9;
+			return rows.sort((a, b) => pos(a) - pos(b));
+		},
+		timelineEmptyText() {
+			if (!this.timelineFilter || !this.animation) return '';
+			const what = this.timelineFilter === 'mods' ? 'de modificadores' : 'de ' + (CHANNEL_LABELS[this.timelineFilter] || this.timelineFilter);
+			return 'Nenhum keyframe ' + what + (this.timelineLimit < 0 && this.selectedBones.length ? ' no que está selecionado.' : ' nesta animação.') + ' Escolha "Todos os keyframes" no funil para ver o resto.';
+		},
 		timelineRows() {
+			if (this.timelineFilter) return this.filteredRows;
 			const modById = new Map(this.modifiers.map(m => [m.uuid, m]));
 			const animatorOf = (id) => this.animation ? this.animation.animators.find(a => a.target === id) || null : null;
 			const boneRow = (id) => {
@@ -659,6 +710,7 @@ new Vue({
 					item('timeline_show_all', 'Mostrar na timeline todos os bones com keyframes', hasProject),
 					item('timeline_hide_all', 'Esconder todos os bones da timeline', hasProject),
 					item('timeline_only_selected', this.timelineLimit === -1 ? 'Timeline: mostrar todos os elementos' : 'Timeline: ver só o selecionado', hasProject),
+					item('timeline_modifiers', this.timelineFilter ? 'Timeline: mostrar todos os keyframes' : 'Timeline: ver só keyframes de modificadores', hasProject),
 				] }]),
 				{ id: 'view', label: 'Visualizar', items: [
 					item('frame_model', null, hasProject), item('frame_selected', null, this.selection.length > 0), item('center_selected', null, hasProject), item('toggle_grid'), item('toggle_ground', this.showGround ? 'Esconder chão' : 'Mostrar chão'), item('toggle_hitboxes', this.showHitboxes ? 'Esconder hitboxes' : 'Mostrar hitboxes', hasProject), item('toggle_controls', this.showControls ? 'Esconder controles' : 'Mostrar controles', hasProject), sep,
@@ -925,6 +977,7 @@ new Vue({
 				next_frame: () => this.stepFrame(1),
 				timeline_show_all: () => this.timelineShowAll(),
 				timeline_hide_all: () => this.timelineHideAll(),
+				timeline_modifiers: () => this.setTimelineFilter(this.timelineFilter ? '' : 'mods'),
 				timeline_only_selected: () => { this.timelineLimit = this.timelineLimit === -1 ? 0 : -1; },
 				frame_model: () => viewport.frameModel(),
 				expand_groups: () => this.setGroupsOpen(true),
@@ -1531,6 +1584,10 @@ new Vue({
 						F('tl_sel', (this.timelineLimit === -1 ? '✓ ' : '') + 'Só o selecionado', () => this.setTimelineLimit(-1), true, this.combo('timeline_only_selected')),
 						...this.timelineLimitOptions.map(n => F('tl_' + n, (this.timelineLimit === n ? '✓ ' : '') + 'Até ' + n, () => this.setTimelineLimit(n))),
 						F('tl_custom', 'Outro número…', () => this.setTimelineLimit('custom'))] },
+					{ id: 'tl_filter', label: 'Filtrar keyframes', children: [
+						F('tlf_all', (!this.timelineFilter ? '✓ ' : '') + 'Todos os keyframes', () => this.setTimelineFilter('')),
+						F('tlf_mods', (this.timelineFilter === 'mods' ? '✓ ' : '') + 'Só modificadores', () => this.setTimelineFilter('mods'), true, this.combo('timeline_modifiers')),
+						...this.timelineFilterOptions.map(o => F('tlf_' + o.id, (this.timelineFilter === o.id ? '✓ ' : '') + o.label + ' (' + o.n + ')', () => this.setTimelineFilter(o.id)))] },
 				] };
 			}
 			if (!bone) {
@@ -1952,8 +2009,14 @@ new Vue({
 		// Mostra só o que tem keyframes nesta animação (bones e modificadores com parâmetros animados)
 		timelineShowAll() {
 			this.timelineLimit = 0;
+			this.setTimelineFilter('');
 			this.timelineBones = this.animatedBones();
 			this.hiddenModRows = [];
+		},
+		// Quais keyframes a timeline mostra: '' = todos, 'mods' = os de modificadores, ou um canal só
+		setTimelineFilter(value) {
+			this.timelineFilter = value || '';
+			this.filterHidden = [];
 		},
 		// Quantos elementos a timeline mostra: 0 = todos, -1 = só o selecionado, N = até N, 'custom' = pergunta
 		setTimelineLimit(value) {
@@ -1967,9 +2030,11 @@ new Vue({
 			});
 		},
 		timelineHideAll() {
+			if (this.timelineFilter) { this.filterHidden = [...this.filterHidden, ...this.timelineRows.map(r => r.target)]; return; }
 			this.timelineBones = [];
 		},
 		hideTimelineBone(id) {
+			if (this.timelineFilter) { this.filterHidden = [...this.filterHidden, id]; return; } // só nesta busca: a timeline normal não muda
 			if (this.modifiers.some(m => m.uuid === id) && !this.hiddenModRows.includes(id)) this.hiddenModRows = [...this.hiddenModRows, id];
 			this.timelineBones = this.timelineBones.filter(b => b !== id);
 			if (this.selectedBone === id) this.select(null);
@@ -2462,6 +2527,7 @@ new Vue({
 		toggleParamKey(mod, key, noUndo) {
 			if (!this.project) return;
 			this.hiddenModRows = this.hiddenModRows.filter(id => id !== mod.uuid);
+			this.filterHidden = this.filterHidden.filter(id => id !== mod.uuid);
 			if (this.boneNames[mod.bone] !== undefined) this.ensureTimelineBone(mod.bone);
 			this.playing = false;
 			if (!noUndo) this.pushUndo();
@@ -3338,10 +3404,11 @@ new Vue({
 		addKeyframeColumn() {
 			if (!this.project) return;
 			const rows = this.timelineRows;
+			if (this.timelineFilter && !rows.length) { this.flash(this.timelineEmptyText); return; }
 			if (!rows.length) { this.addKeyframes(['position', 'rotation', 'scale']); return; }
 			const plan = rows.map(r => ({ bone: r.target, channels: r.channels.length ? r.channels : ['position', 'rotation', 'scale'] }));
 			this.addKeyframes(null, plan);
-			this.flash('Coluna de keyframes em ' + plan.length + ' bone(s) da timeline.', 'info');
+			this.flash('Coluna de keyframes em ' + plan.length + (this.timelineFilter ? ' linha(s)' : ' bone(s)') + ' da timeline.', 'info');
 		},
 		addKeyframes(channels, plan) {
 			if (!this.project) return;
@@ -3357,9 +3424,12 @@ new Vue({
 			const afterPose = viewport.afterPose;
 			viewport.afterPose = null;
 			try { applyAnimation(prepared, this.time, viewport); } finally { viewport.afterPose = afterPose; }
-			const edits = [];
+			const edits = [], paramKeys = [];
 			for (const bone of bones) {
 				const obj = viewport.objectsByUuid.get(bone);
+				// Coluna com o filtro de modificadores ligado: keyframe no valor atual de cada parâmetro mostrado
+				const mod = !obj && plan && this.timelineFilter && this.modifiers.find(m => m.uuid === bone);
+				if (mod) for (const ch of plan.find(p => p.bone === bone).channels) paramKeys.push(this.setKeyframe(bone, ch, this.time, [this.paramValue(mod, ch.slice(6)), 0, 0]).uuid);
 				if (!obj) continue;
 				const chs = plan ? plan.find(p => p.bone === bone).channels : channels;
 				for (const ch of chs) {
@@ -3369,7 +3439,7 @@ new Vue({
 				}
 			}
 			this.applyMirror(edits);
-			this.selectedKeyframes = edits.map(e => e.kf.uuid);
+			this.selectedKeyframes = [...edits.map(e => e.kf.uuid), ...paramKeys];
 			if (viewport.physicsSuspended) viewport.physicsSuspended = null;
 			this.refreshPose();
 		},

@@ -17,7 +17,7 @@ const TICK_STEPS = [1 / 24, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10];
 export default {
 	name: 'timeline-panel',
 	// rows: [{ target, name, animator, channels }] (channels: canais com keyframes, mostrados na trilha)
-	props: ['animation', 'label', 'rows', 'time', 'selectedBone', 'selectedBones', 'selectedKeyframes', 'onionTime', 'markers', 'previewRange', 'pinned'],
+	props: ['animation', 'label', 'rows', 'time', 'selectedBone', 'selectedBones', 'selectedKeyframes', 'onionTime', 'markers', 'previewRange', 'pinned', 'emptyText'],
 	data: () => ({
 		pps: 160, // pixels por segundo
 		viewWidth: 800,
@@ -302,8 +302,8 @@ export default {
 			</div>
 			<template v-for="row in rows">
 				<div class="tl-row tl-bone" :class="{ ['mod-' + row.modType]: row.modifier, selected: row.target === selectedBone, 'multi-selected': row.target !== selectedBone && selectedBones.includes(row.target) }" :key="row.target" :data-bone="row.target">
-					<div class="tl-name" @click="$emit('select-bone', row.target, $event)">
-						<span class="tl-bone-name" :class="{ 'tl-mod-name': row.modifier }">{{ row.name }}</span>
+					<div class="tl-name" :title="row.boneName ? row.name + ' em ' + row.boneName : ''" @click="$emit('select-bone', row.target, $event)">
+						<span class="tl-bone-name" :class="{ 'tl-mod-name': row.modifier }">{{ row.name }}<small v-if="row.boneName" class="tl-mod-bone">{{ row.boneName }}</small></span>
 						<span class="tl-actions"><span v-if="!row.modifier" class="tl-pin" :class="{ on: pinned && pinned.includes(row.target) }" :title="pinned && pinned.includes(row.target) ? 'Soltar do topo' : 'Fixar no topo da timeline'" @click.stop="$emit('pin-bone', row.target)">★</span><span class="tl-hide" title="Esconder da timeline" @click.stop="$emit('hide-bone', row.target)">×</span></span>
 					</div>
 					<div class="tl-track" @mousedown="startBox"></div>
@@ -317,7 +317,7 @@ export default {
 					</div>
 				</div>
 			</template>
-			<p class="tl-empty" v-if="!rows.length">{{ animation ? 'Selecione um bone e use o gizmo ou Q para criar keyframes.' : 'Crie uma animação ou selecione um bone e pressione Q.' }}</p>
+			<p class="tl-empty" v-if="!rows.length">{{ emptyText ? emptyText : animation ? 'Selecione um bone e use o gizmo ou Q para criar keyframes.' : 'Crie uma animação ou selecione um bone e pressione Q.' }}</p>
 			<div class="tl-box" v-if="box" :style="boxStyle"></div>
 			<template v-if="previewRange">
 				<div class="tl-range-out" :style="{ left: nameWidth + 'px', width: pad + previewRange.start * pps + 'px' }"></div>
