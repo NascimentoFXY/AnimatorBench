@@ -656,6 +656,7 @@ new Vue({
 				{ id: 'view', label: 'Visualizar', items: [
 					item('frame_model', null, hasProject), item('frame_selected', null, this.selection.length > 0), item('center_selected', null, hasProject), item('toggle_grid'), item('toggle_ground', this.showGround ? 'Esconder chão' : 'Mostrar chão'), item('toggle_hitboxes', this.showHitboxes ? 'Esconder hitboxes' : 'Mostrar hitboxes', hasProject), item('toggle_controls', this.showControls ? 'Esconder controles' : 'Mostrar controles', hasProject), sep,
 					item('expand_groups', 'Expandir todos os grupos', hasGroups), item('collapse_groups', 'Recolher todos os grupos', hasGroups), item('show_groups', 'Mostrar todos os grupos', hasGroups), item('hide_groups', 'Esconder todos os grupos', hasGroups), sep,
+					item('hide_selected', 'Esconder selecionados', this.selection.length > 0), item('hide_unselected', 'Esconder todos, menos os selecionados', this.selection.length > 0), item('show_all', 'Mostrar tudo', hasProject), sep,
 					item('view_front'), item('view_back'), item('view_right'), item('view_left'), item('view_top'), item('view_bottom'), item('toggle_ortho', this.ortho ? 'Vista em perspectiva' : 'Vista ortográfica'), sep,
 					item('toggle_motion_path', this.showMotionPath ? 'Esconder caminho de movimento' : 'Caminho de movimento', hasProject), item('toggle_limit_fans', this.showLimitFans ? 'Esconder limites de rotação' : 'Mostrar limites de rotação', hasProject), item('load_reference', this.reference ? 'Trocar referência…' : 'Imagem / vídeo de referência…', hasProject), sep,
 					item('fullscreen'), item('devtools'),
@@ -922,6 +923,9 @@ new Vue({
 				collapse_groups: () => this.setGroupsOpen(false),
 				show_groups: () => this.setGroupsVisible(true),
 				hide_groups: () => this.setGroupsVisible(false),
+				hide_selected: () => this.hideSelected(false),
+				hide_unselected: () => this.hideSelected(true),
+				show_all: () => this.showAllNodes(),
 				toggle_grid: () => this.toggleGrid(),
 				toggle_ground: () => { this.showGround = !this.showGround; },
 				toggle_hitboxes: () => { this.showHitboxes = !this.showHitboxes; },
@@ -1522,7 +1526,7 @@ new Vue({
 			if (!bone) {
 				return { key: this.selectedLocator ? 'locator' : 'empty', title: this.selectedLocator ? 'Alvo / pole' : 'Viewport', items: [
 					...(this.selectedLocator ? [A('add_keyframe', 'Adicionar keyframe'), A('grab', 'Mover com o mouse'), sep] : []),
-					A('frame_model'), A('frame_selected', null, this.selection.length > 0), A('center_selected'), sep,
+					A('frame_model'), A('frame_selected', null, this.selection.length > 0), A('center_selected'), A('show_all', 'Mostrar tudo que está escondido'), sep,
 					{ id: 'views', label: 'Vista', children: [...['view_front', 'view_back', 'view_right', 'view_left', 'view_top', 'view_bottom'].map(v => A(v)), A('toggle_ortho', this.ortho ? 'Perspectiva' : 'Ortográfica')] }, sep,
 					...(this.selectionSets.length ? [{ id: 'sets', label: 'Conjuntos de seleção', children: this.selectionSets.map((s, i) => F('set_' + s.id, s.name, () => this.selectSet(s, false), true, i < 9 ? 'Alt+' + (i + 1) : '')) }, sep] : []),
 					A('paste', this.clipboardKind === 'modifier' ? 'Colar modificador' : 'Colar keyframes', this.hasClipboard),
@@ -1546,6 +1550,7 @@ new Vue({
 				A('add_selection_set', 'Criar conjunto de seleção'), A('toggle_motion_path', this.showMotionPath ? 'Esconder caminho de movimento' : 'Caminho de movimento'), sep,
 				...this.modGroups.map(modMenu),
 				hasCtl ? F('ctl_remove', 'Remover controle', () => { this.selectedBones.forEach(b => this.controlOf(b) && this.removeControl(b)); }) : F('ctl_add', 'Adicionar controle', () => this.addControl(this.selectedBones.filter(b => !this.controlOf(b)))), sep,
+				{ id: 'visibility', label: 'Visibilidade', children: [A('hide_selected', 'Esconder'), A('hide_unselected', 'Esconder os outros'), A('show_all', 'Mostrar tudo')] }, sep,
 				A('frame_selected'), A('center_selected'),
 			] };
 		},
@@ -1679,6 +1684,35 @@ new Vue({
 		// Só os grupos: cubos escondidos um a um continuam como estavam
 		setGroupsVisible(visible) {
 			this.groupNodes().forEach(g => this.setVisible(g, visible));
+		},
+		// Muda vários de uma vez: [[node, visível]]. No modo Modelar vai para o arquivo (e entra no desfazer)
+		applyVisibility(changes, label) {
+			changes = changes.filter(([n, visible]) => n.visible !== visible);
+			if (!changes.length) return;
+			if (this.modeling) this.modelSetVisible(changes.map(([n, visible]) => [n.uuid, visible]), label);
+			else changes.forEach(([n, visible]) => this.setVisible(n, visible));
+		},
+		// H: esconde os selecionados. Shift+H (others): esconde o resto; os parentes continuam ligados, senão
+		// a seleção sumiria com eles, mas os cubos e os outros bones deles somem
+		hideSelected(others) {
+			const ids = new Set(this.selection.filter(id => this.findNode(id)));
+			if (!ids.size) { this.flash('Selecione o(s) bone(s) ' + (others ? 'que devem continuar visíveis.' : 'para esconder.'), 'info'); return; }
+			if (!others) { this.applyVisibility([...ids].map(id => [this.findNode(id), false]), 'Esconder selecionados'); return; }
+			const changes = [];
+			const holds = (n) => ids.has(n.uuid) || (n.children || []).some(holds);
+			const walk = (nodes) => nodes.forEach(n => {
+				const keep = holds(n);
+				changes.push([n, keep]);
+				if (keep && !ids.has(n.uuid)) walk(n.children);
+			});
+			walk(this.project.outliner);
+			this.applyVisibility(changes, 'Esconder não selecionados');
+		},
+		// Alt+H: tudo visível, inclusive os cubos que o Shift+H escondeu nos parentes
+		showAllNodes() {
+			if (!this.project) return;
+			const all = (nodes) => nodes.flatMap(n => [n, ...all(n.children || [])]);
+			this.applyVisibility(all(this.project.outliner).map(n => [n, true]), 'Mostrar tudo');
 		},
 		toggleGrid() {
 			this.showGrid = !this.showGrid;

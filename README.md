@@ -77,6 +77,7 @@ Usa as mesmas tecnologias do Blockbench: **Electron**, **three.js** e **Vue 2**.
 | \\ | Centralizar na seleção (leva o ponto de órbita para o centro da seleção, sem mudar o zoom; sem seleção, centraliza no modelo) |
 | O | Onion skin (arraste o triângulo branco na régua para escolher o momento) |
 | F / Shift+G | Enquadrar / grade |
+| H / Shift+H / Alt+H | Esconder os bones selecionados / esconder todos, menos os selecionados / mostrar tudo (como no Blender). No modo Modelar a visibilidade vai para o arquivo e o Ctrl+Z desfaz; no modo Animar é só na tela |
 | F3 | Paleta de comandos: digite parte do nome de qualquer ação (sem acento, em qualquer ordem) e Enter. As últimas usadas aparecem primeiro |
 | Ctrl+Alt+Z | Histórico: lista com o nome de cada passo; clique num passo para voltar (ou avançar) até ele |
 | Ctrl+G · Alt+1…9 | Criar conjunto de seleção com os bones selecionados · selecionar o conjunto N |
@@ -270,7 +271,7 @@ Simula uma cadeia de bones como peças rígidas ligadas por juntas soltas (como 
 
 #### Hitboxes
 
-Cada bone tem uma cápsula de colisão, calculada automaticamente dos cubos dele. Na aba **Hitbox** do editor de propriedades dá para ligar/desligar a colisão do bone e mudar **raio**, **comprimento**, **eixo** e **deslocamento**; ↺ volta ao automático. Com o espelhamento ligado, o bone do outro lado recebe a mesma mudança. **Visualizar → Mostrar hitboxes** (Shift+H) desenha as cápsulas (a do bone selecionado em amarelo). Os tamanhos alterados são salvos no .abmodel.
+Cada bone tem uma cápsula de colisão, calculada automaticamente dos cubos dele. Na aba **Hitbox** do editor de propriedades dá para ligar/desligar a colisão do bone e mudar **raio**, **comprimento**, **eixo** e **deslocamento**; ↺ volta ao automático. Com o espelhamento ligado, o bone do outro lado recebe a mesma mudança. **Visualizar → Mostrar hitboxes** (Ctrl+H) desenha as cápsulas (a do bone selecionado em amarelo). Os tamanhos alterados são salvos no .abmodel.
 
 ## Desenvolvimento: atualização ao vivo
 

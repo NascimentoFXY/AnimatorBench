@@ -127,9 +127,12 @@ export const ACTIONS = [
 	{ id: 'collapse_groups', label: 'Recolher todos os grupos da hierarquia', category: 'Visualizar', default: '' },
 	{ id: 'show_groups', label: 'Mostrar todos os grupos do modelo', category: 'Visualizar', default: '' },
 	{ id: 'hide_groups', label: 'Esconder todos os grupos do modelo', category: 'Visualizar', default: '' },
+	{ id: 'hide_selected', label: 'Esconder os bones selecionados', category: 'Visualizar', default: 'H' },
+	{ id: 'hide_unselected', label: 'Esconder todos, menos os selecionados', category: 'Visualizar', default: 'Shift+H' },
+	{ id: 'show_all', label: 'Mostrar todos os bones (tudo que está escondido)', category: 'Visualizar', default: 'Alt+H' },
 	{ id: 'toggle_grid', label: 'Alternar grade', category: 'Visualizar', default: 'Shift+G' },
 	{ id: 'toggle_ground', label: 'Mostrar / esconder o chão (grade de 1 bloco)', category: 'Visualizar', default: '' },
-	{ id: 'toggle_hitboxes', label: 'Mostrar / esconder hitboxes (colisão)', category: 'Visualizar', default: 'Shift+H' },
+	{ id: 'toggle_hitboxes', label: 'Mostrar / esconder hitboxes (colisão)', category: 'Visualizar', default: 'Ctrl+H' },
 	{ id: 'toggle_controls', label: 'Mostrar / esconder controles dos bones', category: 'Visualizar', default: 'Shift+C' },
 	{ id: 'frame_selected', label: 'Enquadrar seleção', category: 'Visualizar', default: 'NumpadDecimal' },
 	{ id: 'center_selected', label: 'Centralizar na seleção', category: 'Visualizar', default: '\\' },
@@ -160,6 +163,8 @@ export function loadKeybinds() {
 		const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
 		// Migração: G passou a ser "mover com o mouse"; a grade antiga em G vai para o novo padrão
 		if (saved.toggle_grid === 'G' && !('grab' in saved)) delete saved.toggle_grid;
+		// Shift+H passou a ser "esconder todos, menos os selecionados"; as hitboxes vão para o novo padrão
+		if (saved.toggle_hitboxes === 'Shift+H' && !('hide_unselected' in saved)) delete saved.toggle_hitboxes;
 		for (const id in saved) if (id in binds && typeof saved[id] === 'string') binds[id] = saved[id];
 	} catch (e) { /* armazenamento indisponível: usa padrões */ }
 	return binds;

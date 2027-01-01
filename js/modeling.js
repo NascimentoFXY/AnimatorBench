@@ -280,12 +280,14 @@ export const modelingMethods = {
 		const old = new Map();
 		const keep = (nodes) => nodes.forEach(n => { old.set(n.uuid, n); if (n.children) keep(n.children); });
 		keep(p.outliner);
+		const before = docOf(p.source);
 		p.source = source;
 		p.modelRev = rev;
 		const { outliner } = parseOutliner(source, p), parents = new Map();
 		const walk = (nodes, parent) => nodes.forEach(n => {
 			const o = old.get(n.uuid);
-			if (o) { n.visible = o.visible; if (o.open !== undefined) n.open = o.open; }
+			// O que está escondido na tela continua assim, a não ser que este passo mude a visibilidade (desfazer/refazer)
+			if (o) { if (n.visible === ((before.get(n.uuid) || {}).visibility !== false)) n.visible = o.visible; if (o.open !== undefined) n.open = o.open; }
 			if (parent) parents.set(n.uuid, parent);
 			if (n.children) walk(n.children, n.uuid);
 		});
@@ -552,8 +554,11 @@ export const modelingMethods = {
 	// Olho da hierarquia: no modo Modelar vai para o arquivo, como no Blockbench
 	modelToggleVisible(node) {
 		const visible = !node.visible, ids = this.selection.includes(node.uuid) ? this.selection.slice() : [node.uuid];
-		const ok = this.modelEdit((visible ? 'Mostrar ' : 'Esconder ') + this.modelNames(ids), (doc) => { for (const id of ids) if (doc.has(id)) doc.edit(id).visibility = visible; });
-		if (ok !== false) for (const id of ids) { const n = this.findNode(id); if (n) this.setVisible(n, visible); }
+		this.modelSetVisible(ids.map(id => [id, visible]), (visible ? 'Mostrar ' : 'Esconder ') + this.modelNames(ids));
+	},
+	modelSetVisible(changes, label) {
+		const ok = this.modelEdit(label, (doc) => { for (const [id, visible] of changes) if (doc.has(id)) doc.edit(id).visibility = visible; });
+		if (ok !== false) for (const [id, visible] of changes) { const n = this.findNode(id); if (n) this.setVisible(n, visible); }
 	},
 
 	// ---------------- Arrastar na hierarquia ----------------
@@ -680,6 +685,7 @@ export const modelingMethods = {
 			A('model_group', 'Agrupar em um bone', any), A('model_ungroup', 'Desagrupar', !!group),
 			A('duplicate', 'Duplicar', any), A('model_rename', 'Renomear', any), A('delete_keyframes', 'Excluir', any), sep,
 			{ id: 'flip', label: 'Espelhar', enabled: any, children: [A('model_flip_x', 'Em X'), A('model_flip_y', 'Em Y'), A('model_flip_z', 'Em Z')] }, sep,
+			{ id: 'visibility', label: 'Visibilidade', children: [A('hide_selected', 'Esconder', any), A('hide_unselected', 'Esconder os outros', any), A('show_all', 'Mostrar tudo')] }, sep,
 			A('select_parent', 'Selecionar bone pai', any), A('frame_selected', null, any), A('center_selected', null, any),
 		] };
 	},
